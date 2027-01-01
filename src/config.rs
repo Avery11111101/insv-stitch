@@ -1,0 +1,186 @@
+//! 設定檔與轉檔預設參數定義。
+//!
+//! 對應企劃書保留之 13 項 Insta360 Studio 功能需求（已排除「批量設置底部 Logo」）。
+
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// 輸出檔案格式。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputFormat {
+    Mp4,
+    Jpg,
+}
+
+impl OutputFormat {
+    pub fn extension(&self) -> &'static str {
+        match self {
+            OutputFormat::Mp4 => "mp4",
+            OutputFormat::Jpg => "jpg",
+        }
+    }
+}
+
+/// 拼接演算法類型（待 MediaSDK 3.2.0 實測對比底部接縫效果）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StitchType {
+    Optflow,
+    Aistitch,
+    Template,
+    Dynamicstitch,
+}
+
+impl StitchType {
+    pub fn as_sdk_arg(&self) -> &'static str {
+        match self {
+            StitchType::Optflow => "optflow",
+            StitchType::Aistitch => "aistitch",
+            StitchType::Template => "template",
+            StitchType::Dynamicstitch => "dynamicstitch",
+        }
+    }
+}
+
+/// 單一轉檔預設（Preset）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StitchPreset {
+    pub name: String,
+    pub output_format: OutputFormat,
+    /// 例如 `"5760x2880"`；留空或 `None` 代表跟隨原素材分辨率。
+    pub output_size: Option<String>,
+    /// 碼率（bps）；`0` 代表跟隨原件碼率。
+    pub bitrate_bps: u64,
+    /// 寬度 > 4096 時建議開啟 H.265 以保留硬體編碼。
+    pub enable_h265_encoder: bool,
+    pub enable_deflicker: bool,
+    pub enable_flowstate: bool,
+    /// 必須同時開啟 `enable_flowstate` 才會生效。
+    pub enable_directionlock: bool,
+    pub stitch_type: StitchType,
+    pub enable_stitchfusion: bool,
+    pub enable_denoise: bool,
+    pub enable_defringe: bool,
+    /// 靜態照片自動水平矯正（待 MediaSDK 3.2.0 實測確認）。
+    pub auto_level_photo: bool,
+}
+
+impl Default for StitchPreset {
+    fn default() -> Self {
+        Self {
+            name: "x5_default_mp4".to_string(),
+            output_format: OutputFormat::Mp4,
+            output_size: Some("5760x2880".to_string()),
+            bitrate_bps: 0,
+            enable_h265_encoder: true,
+            enable_deflicker: true,
+            enable_flowstate: true,
+            enable_directionlock: true,
+            stitch_type: StitchType::Optflow,
+            enable_stitchfusion: true,
+            enable_denoise: false,
+            enable_defringe: false,
+            auto_level_photo: false,
+        }
+    }
+}
+
+/// 全域應用程式設定。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub sdk_exe_path: PathBuf,
+    pub model_root_dir: PathBuf,
+    pub ffprobe_path: String,
+    pub ffmpeg_path: String,
+    pub temp_root_dir: PathBuf,
+    pub output_dir: PathBuf,
+    pub state_file_path: PathBuf,
+    /// 寫入暫存前要求的最低剩餘空間（位元組，預設 10 GiB）。
+    pub min_free_space_bytes: u64,
+    pub default_preset: StitchPreset,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            sdk_exe_path: PathBuf::from("C:/Tools/Insta360MediaSDK/MediaSDKTest.exe"),
+            model_root_dir: PathBuf::from("C:/Tools/Insta360MediaSDK/models"),
+            ffprobe_path: "ffprobe".to_string(),
+            ffmpeg_path: "ffmpeg".to_string(),
+            temp_root_dir: default_temp_root(),
+            output_dir: PathBuf::from("output"),
+            state_file_path: PathBuf::from("state.json"),
+            min_free_space_bytes: 10 * 1024 * 1024 * 1024,
+            default_preset: StitchPreset::default(),
+        }
+    }
+}
+
+fn default_temp_root() -> PathBuf {
+    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+        if !local_app_data.is_empty() && local_app_data.is_ascii() {
+            return PathBuf::from(local_app_data).join("insv-stitch").join("tmp");
+        }
+    }
+    std::env::temp_dir().join("insv-stitch-tmp")
+}
+
+impl AppConfig {
+    /// 從 JSON 檔案載入設定；若未指定路徑或檔案不存在，則回傳預設設定。
+    pub fn load_or_default(path: &Path) -> Result<Self, String> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(path)
+            .map_err(|e| format!("無法讀取設定檔 {}: {e}", path.display()))?;
+        serde_json::from_str(&raw)
+            .map_err(|e| format!("設定檔 JSON 格式錯誤 {}: {e}", path.display()))
+    }
+
+    /// 將設定寫入 JSON 檔案。
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| format!("無法建立設定檔目錄 {}: {e}", parent.display()))?;
+            }
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| format!("序列化設定檔失敗：{e}"))?;
+        fs::write(path, json)
+            .map_err(|e| format!("無法寫入設定檔 {}: {e}", path.display()))
+    }
+}
+
+/// 依碼率（bps）與時長（秒）計算預估輸出檔案大小（位元組）。
+pub fn estimate_output_bytes(bitrate_bps: u64, duration_secs: f64) -> u64 {
+    if bitrate_bps == 0 || duration_secs <= 0.0 {
+        return 0;
+    }
+    ((bitrate_bps as f64) / 8.0 * duration_secs).round() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preset_roundtrip_json() {
+        let cfg = AppConfig::default();
+        let json = serde_json::to_string(&cfg).expect("serialize");
+        let back: AppConfig = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.default_preset.name, "x5_default_mp4");
+        assert!(back.default_preset.enable_flowstate);
+        assert!(back.default_preset.enable_directionlock);
+    }
+
+    #[test]
+    fn estimates_bytes_accurately() {
+        // 80 Mbps * 10 秒 = 100,000,000 bytes
+        let bytes = estimate_output_bytes(80_000_000, 10.0);
+        assert_eq!(bytes, 100_000_000);
+        assert_eq!(estimate_output_bytes(0, 10.0), 0);
+    }
+}

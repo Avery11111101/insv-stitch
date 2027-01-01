@@ -1,0 +1,17 @@
+# 建置產物
+/target/
+*.exe
+
+# 本地設定與執行期狀態
+/config.json
+/state.json
+/tmp/
+/*.log
+
+# AI 內部記憶庫（依規範不上傳至遠端）
+README.AI.md
+
+# 作業系統暫存
+Thumbs.db
+desktop.ini
+.DS_Store

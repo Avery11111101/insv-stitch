@@ -1,0 +1,25 @@
+{
+  "sdk_exe_path": "C:/Tools/Insta360MediaSDK/MediaSDKTest.exe",
+  "model_root_dir": "C:/Tools/Insta360MediaSDK/models",
+  "ffprobe_path": "ffprobe",
+  "ffmpeg_path": "ffmpeg",
+  "temp_root_dir": "D:/insv_stitch_tmp",
+  "output_dir": "D:/專案輸出/Insta360",
+  "state_file_path": "state.json",
+  "min_free_space_bytes": 10737418240,
+  "default_preset": {
+    "name": "x5_default_mp4",
+    "output_format": "mp4",
+    "output_size": "5760x2880",
+    "bitrate_bps": 0,
+    "enable_h265_encoder": true,
+    "enable_deflicker": true,
+    "enable_flowstate": true,
+    "enable_directionlock": true,
+    "stitch_type": "optflow",
+    "enable_stitchfusion": true,
+    "enable_denoise": false,
+    "enable_defringe": false,
+    "auto_level_photo": false
+  }
+}
