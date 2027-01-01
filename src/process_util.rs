@@ -14,6 +14,7 @@ pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 建立預設隱藏主控台視窗（僅 Windows 生效）的 `Command`。
 pub(crate) fn command_no_window<S: AsRef<OsStr>>(program: S) -> Command {
+    #[cfg_attr(not(target_os = "windows"), allow(unused_mut))]
     let mut cmd = Command::new(program);
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);

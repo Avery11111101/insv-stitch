@@ -606,13 +606,13 @@ fn configure_flat_visuals(ctx: &egui::Context) {
         w.expansion = 0.0;
     }
     visuals.widgets.noninteractive.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(56, 56, 62));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(56, 56, 62));
     visuals.widgets.inactive.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(70, 70, 78));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(70, 70, 78));
     visuals.widgets.hovered.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(120, 120, 130));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(120, 120, 130));
     visuals.widgets.active.bg_stroke =
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(160, 160, 172));
+        egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(160, 160, 172));
     ctx.set_visuals(visuals);
 }
 

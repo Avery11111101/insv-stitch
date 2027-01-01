@@ -14,7 +14,6 @@ const GITHUB_RELEASES_API: &str =
 #[derive(Debug, Clone)]
 pub(crate) struct ReleaseInfo {
     pub tag: String,
-    pub name: String,
     pub html_url: String,
     pub is_prerelease: bool,
 }
@@ -110,20 +109,12 @@ fn value_to_release(val: &Value) -> Option<ReleaseInfo> {
     if tag.is_empty() || html_url.is_empty() {
         return None;
     }
-    let name = val
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&tag)
-        .to_string();
     let is_prerelease = val
         .get("prerelease")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     Some(ReleaseInfo {
         tag,
-        name,
         html_url,
         is_prerelease,
     })

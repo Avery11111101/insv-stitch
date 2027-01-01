@@ -139,6 +139,7 @@ pub fn filter_by_time_range(
 
 /// 自動偵測 Windows 記憶卡上常見的 `DCIM\Camera01` 目錄。
 pub fn detect_sd_camera_dirs() -> Vec<PathBuf> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut dirs = Vec::new();
     #[cfg(windows)]
     {

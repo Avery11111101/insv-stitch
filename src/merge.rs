@@ -64,7 +64,9 @@ pub struct MergeOptions {
 #[derive(Debug, Clone, Default)]
 pub struct ColorConsistencyReport {
     pub all_consistent: bool,
+    #[allow(dead_code)]
     pub has_hdr: bool,
+    #[allow(dead_code)]
     pub has_sdr: bool,
     pub needs_tonemap_to_sdr: bool,
     pub warnings: Vec<String>,
