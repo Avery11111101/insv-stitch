@@ -37,9 +37,13 @@
 
 ### 方式一：直接執行編譯完成版（Release 下載，免裝 Rust）
 
-從 GitHub Releases 下載對應平台的壓縮檔並解壓縮（內含執行檔與範例設定檔）：
-- **Windows x64**：`insv-stitch-cli-windows-x64.zip`（`insv-stitch.exe` + `config.example.json`）
-- **macOS Apple Silicon（arm64）**：`insv-stitch-cli-macos-arm64.zip`（`insv-stitch` + `config.macos.example.json`）
+從 GitHub Releases 下載對應平台的壓縮檔並解壓縮（內含執行檔與範例設定檔），**每個平台同時提供純 CLI 版與 GUI+CLI 完整版**：
+- **Windows x64（純 CLI）**：`insv-stitch-cli-windows-x64.zip`（`insv-stitch.exe` + `config.example.json`）
+- **Windows x64（GUI 桌面版，內含完整 CLI）**：`insv-stitch-gui-windows-x64.zip`（`insv-stitch.exe` + `config.example.json`）
+- **macOS Apple Silicon（純 CLI）**：`insv-stitch-cli-macos-arm64.zip`（`insv-stitch` + `config.macos.example.json`）
+- **macOS Apple Silicon（GUI 桌面版，內含完整 CLI）**：`insv-stitch-gui-macos-arm64.zip`（`insv-stitch` + `config.macos.example.json`）
+
+> 提示：下載 **GUI 版** 後，直接雙擊或不帶參數執行即會開啟極簡平面視窗介面（無陰影、無圓角、支援自由縮放）；若在終端機加上子指令（例如 `doctor`、`scan`、`stitch`、`merge`、`clean-tmp`），則可直接以 CLI 模式運作。
 
 #### Windows（PowerShell）
 
@@ -63,7 +67,11 @@ Copy-Item .\config.example.json .\config.json
 .\insv-stitch.exe stitch --input "C:\path\IMG_001.insp" --input "C:\path\VID_001.insv"
 .\insv-stitch.exe stitch --input "E:\DCIM\Camera01" --from "2027-01-01 13:00" --to "2027-01-01 15:00"
 
-# 5. 手動清理孤兒暫存資料夾
+# 5. 多檔時間軸合成單一 YouTube 360° MP4（支援照片插播、HDR/SDR 統一轉 SDR、GPU 優先 / CPU 回退）
+.\insv-stitch.exe merge --input "output" --output "output\merged_360.mp4" --dry-run
+.\insv-stitch.exe merge --input "output" --output "output\merged_360.mp4" --include-photos --photo-duration 5 --force-sdr
+
+# 6. 手動清理孤兒暫存資料夾
 .\insv-stitch.exe clean-tmp
 ```
 
@@ -114,13 +122,15 @@ cargo run -- clean-tmp
 ## 模組結構
 
 - `src/main.rs`：程式進入點
-- `src/cli.rs`：子指令解析（`init-config`、`doctor`、`scan`、`stitch`、`clean-tmp`）
+- `src/cli.rs`：子指令解析（`init-config`、`doctor`、`scan`、`stitch`、`merge`、`clean-tmp`、`gui`）
 - `src/config.rs`：設定檔與 13 項保留 Studio 功能預設（已排除底部 Logo）
 - `src/scanner.rs`：素材掃描與 SD 卡 `DCIM\Camera01` 自動偵測
 - `src/staging.rs`：RAII `JobTempDir`、孤兒清掃、直讀/`hard_link`、同碟 `rename` 與空間檢查
 - `src/sdk.rs`：`MediaSDKTest.exe` CLI 參數組裝與安全執行（含 FlowState / `-disable_flowstate` / Direction Lock 防呆）
-- `src/probe.rs`：`ffprobe` 來源解析度自動探測、2:1 換算與 360° 球面空間媒體中繼資料檢測
+- `src/probe.rs`：`ffprobe` 來源解析度、幀率、編碼、色彩空間自動探測、2:1 換算與 360° 球面中繼資料檢測
 - `src/metadata.rs`：`ExifTool` 相機 EXIF / `XMP-GPano` 補寫與 `google/spatial-media` YouTube 360° 球面標籤注入
+- `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查、GPU/CPU 編碼器偵測與照片插播轉段
+- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄
 - `src/pipeline.rs`：四層轉檔管線編排
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼
@@ -131,24 +141,33 @@ cargo run -- clean-tmp
 
 ## 版本規劃與待辦清單（Roadmap）
 
-### 目前版本
-- [x] **CLI 版（Windows x64）**：單檔 `.insv` → `.mp4`、`.insp` → `.jpg` 一對一拼接、中繼資料補寫與 360° 球面標籤。
-- [x] **CLI 版（macOS Apple Silicon arm64）**：對應 macOS 路徑設定、10-bit / HDR / Dolby Vision 旗標驗證與 CI 自動打包。
-- [x] **GitHub Actions 自動發佈**：推送 `main` 或受信任 PR 自動建置雙平台預發佈（`YYYYMMDD-HHMMSS-<7碼Hash>`）；推送正式 Tag 發布對應版本。
+### 已完成版本與功能
+- [x] **CLI 版（Windows x64 & macOS Apple Silicon arm64）**：單檔 `.insv` → `.mp4`、`.insp` → `.jpg` 一對一拼接、中繼資料補寫、360° 球面標籤與 HDR/10-bit 旗標驗證。
+- [x] **GUI 桌面版（Windows & macOS，可選 `--features gui`）**：極簡平面視窗介面（無陰影、無圓角、隨視窗自由縮放），整合環境健檢、掃描轉檔、時間軸合併與設定；且 GUI 版執行檔同時保留完整 CLI 子指令。
+- [x] **多檔時間軸合成單一 YouTube 360° MP4**：新增 `merge` 子指令與 GUI 頁籤，依拍攝時間排序合併並確保 360° 球面標籤完整。
+- [x] **HDR / SDR 混剪色彩一致性處理**：自動偵測 HDR 與 SDR 混剪並提示轉換，支援 `--force-sdr` 統一輸出為 SDR（BT.709 / `yuv420p`）。
+- [x] **跨規格影片統一轉碼（GPU 優先 / CPU 回退）**：自動偵測 `videotoolbox` / `nvenc` / `amf` / `qsv`，無可用 GPU 時自動回退 `libx265` / `libx264`。
+- [x] **照片依時間順序插播至影片（可選）**：支援 `--include-photos` 與 `--photo-duration`，將 360° 照片轉為含靜音立體聲軌的影片片段並依時間穿插合併。
+- [x] **GitHub Actions 雙版本跨平台自動發佈**：每次發佈同步產出 4 個壓縮包（Windows / macOS 各別提供「純 CLI 版」與「GUI+CLI 版」）。
 
 ### 規劃中版本與功能
-- [ ] **GUI 桌面版（Windows & macOS）**
-  - 將現有 CLI 全部功能（環境健檢、素材掃描、時間段篩選、單檔/批次轉檔、HDR/10-bit 設定、任務進度與暫存清理）封裝為圖形介面。
-- [ ] **多檔時間軸合成單一 YouTube 360° MP4**
-  - 將各段已完成原始畫質轉檔的 `.mp4`，依拍攝時間先後順序合併為單一支帶有 360° 空間媒體標籤、可直接上傳至 YouTube 的影片。
-- [ ] **HDR / SDR 混剪色彩一致性處理**
-  - 處理多段影片混含 HDR 與 SDR 時的合併色彩異常問題（提供色彩空間一致性檢查，並支援統一轉為 SDR 以確保色彩正常輸出）。
-- [ ] **跨規格影片統一轉碼（GPU 優先 / CPU 回退）**
-  - 各素材因依原畫質輸出而解析度/編碼規格不同時，自動對不一致的片段進行統一轉碼；優先偵測並使用 GPU 硬體加速，若無可用 GPU 則自動回退 CPU 轉碼後再執行時間軸合併。
-- [ ] **照片依時間順序插播至影片（可選）**
-  - 評估並支援將已轉檔的 360° 照片（`.jpg`）依拍攝時間穿插進影片時間軸，並可自訂每張照片的停留秒數（例如每張 5 秒）。
+- [ ] **v0.3.x：GUI 實機體驗調校與原生檔案選擇器**
+  - 依實測回饋微調視窗排版與即時轉檔進度顯示（含逐行即時串流 SDK 與 FFmpeg 日誌）。
+  - 評估整合原生資料夾／檔案瀏覽對話框，取代手動貼上路徑。
+- [ ] **v0.4.0：畫質與色彩進階校驗**
+  - 完成 `optflow` / `aistitch` / `-enable_stitchfusion` 接縫與畫質對比實測。
+  - 針對 HDR 轉 SDR 導入更精準的色彩映射（`zscale` / `tonemap` 可選濾鏡偵測與自動回退）。
+  - 於 macOS M 系列實機驗證 `-enable_10bit` 與 Dolby Vision 匯出旗標。
+- [ ] **v0.5.0：批次排程與時間軸微調**
+  - 支援 GUI 拖曳調整時間軸順序、單張照片個別停留秒數與片段剔除。
 
 ## 更新日誌
+
+### v0.3.0（開發中）
+- 新增 `src/merge.rs` 與 `merge` 子指令：支援依拍攝時間合併多段 `.mp4`、HDR/SDR 混剪偵測與 `--force-sdr` 統一轉 SDR、GPU 優先 / CPU 回退轉碼，以及可選照片插播（`--include-photos` / `--photo-duration`）。
+- 新增可選 `--features gui` 之 `eframe` / `egui` 極簡平面桌面介面（無陰影、無圓角、隨視窗縮放），內含環境健檢、掃描轉檔、時間軸合併、設定四大頁籤與即時執行日誌，並完整保留 CLI 子指令。
+- 更新 `.github/workflows/release.yml`：同步編譯並發佈 Windows x64 與 macOS arm64 的「純 CLI 版」與「GUI+CLI 版」共 4 個壓縮包。
+- `src/probe.rs` 新增 `codec_name` 與 `fps` 解析，供時間軸合併精準判斷是否需要重新轉碼。
 
 ### v0.2.0（開發中）
 - 新增跨平台 macOS 支援（`config.macos.example.json` 與 macOS 預設路徑）與 `hdr_mode` / `enable_10bit` 設定。
