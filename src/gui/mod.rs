@@ -205,7 +205,7 @@ impl InsvStitchApp {
             progress: None,
             task_started_at: None,
             last_task_summary: None,
-            logs: vec!["ℹ️ 已啟動 insv-stitch 桌面工作台。建議先在「環境檢查」確認 MediaSDK 狀態，再開始掃描轉檔。".to_string()],
+            logs: vec!["已啟動，建議先至「環境檢查」確認工具狀態。".to_string()],
             busy: false,
             pause_requested: false,
             pause_flag: None,
@@ -224,7 +224,7 @@ impl InsvStitchApp {
             + 'static,
     {
         if self.busy {
-            self.logs.push("⚠️ 目前仍有任務執行中，請稍候完成。".to_string());
+            self.logs.push("目前仍有任務執行中，請稍候。".to_string());
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -242,7 +242,7 @@ impl InsvStitchApp {
             total: 0,
             fraction: 0.0,
         });
-        self.logs.push(format!("▶️ 開始：{title}"));
+        self.logs.push(format!("開始：{title}"));
         thread::spawn(move || {
             let result = f(tx.clone(), pause_worker);
             let _ = tx.send(WorkerMessage::Finished(result));
@@ -253,7 +253,7 @@ impl InsvStitchApp {
         if let Some(ref flag) = self.pause_flag {
             flag.store(true, Ordering::Relaxed);
             self.pause_requested = true;
-            self.logs.push("⏳ 已發出暫停請求，等待目前檔案完成後會安全暫停並保留進度。".to_string());
+            self.logs.push("已要求暫停，完成目前檔案後會安全停下。".to_string());
         }
     }
 
@@ -263,7 +263,7 @@ impl InsvStitchApp {
                 if status.has_newer_stable {
                     if let Some(ref st) = status.latest_stable {
                         self.logs.push(format!(
-                            "🎉 偵測到新正式版 {} 可安裝（目前版本 v{}）。",
+                            "發現新正式版 {}（目前 v{}）。",
                             st.tag, status.current_version
                         ));
                     }
@@ -276,7 +276,7 @@ impl InsvStitchApp {
 
     pub(crate) fn spawn_picker(&mut self, target: PickerTarget, kind: PickerKind) {
         if self.busy {
-            self.logs.push("⚠️ 目前仍有任務執行中，請稍候完成。".to_string());
+            self.logs.push("目前仍有任務執行中，請稍候。".to_string());
             return;
         }
         let (tx, rx) = mpsc::channel();
@@ -385,12 +385,12 @@ impl InsvStitchApp {
                     WorkerMessage::Finished(res) => {
                         match res {
                             Ok(summary) => {
-                                self.last_task_summary = Some(format!("✅ {summary}"));
-                                self.logs.push(format!("✅ {summary}"));
+                                self.last_task_summary = Some(summary.clone());
+                                self.logs.push(summary);
                             }
                             Err(err) => {
-                                self.last_task_summary = Some(format!("❌ {err}"));
-                                self.logs.push(format!("❌ {err}"));
+                                self.last_task_summary = Some(format!("失敗：{err}"));
+                                self.logs.push(format!("失敗：{err}"));
                             }
                         }
                         done = true;
@@ -465,7 +465,7 @@ impl InsvStitchApp {
         self.config.save(&self.config_path)?;
         self.saved_settings_snapshot = self.capture_settings_snapshot();
         self.logs
-            .push(format!("✅ 已儲存設定至 {}", self.config_path.display()));
+            .push(format!("已儲存設定：{}", self.config_path.display()));
         Ok(())
     }
 
@@ -497,35 +497,35 @@ impl InsvStitchApp {
             return;
         };
         let mut open = true;
-        egui::Window::new("⚠️ 尚有未儲存的設定")
+        egui::Window::new("未儲存的設定")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("您已編輯設定檔但還沒存檔喔！");
-                ui.small("離開「路徑與畫質設定」前，請問是否要先儲存變更至 config.json？");
+                ui.label("離開前是否儲存變更？")
+                    .on_hover_text("您已編輯設定，尚未寫入 config.json。");
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("💾 儲存並離開").clicked() {
+                    if ui.button("儲存並離開").clicked() {
                         match self.save_settings_from_ui() {
                             Ok(()) => {
                                 self.active_tab = target;
                                 self.pending_tab_switch = None;
                             }
                             Err(err) => {
-                                self.logs.push(format!("❌ 儲存設定失敗：{err}"));
+                                self.logs.push(format!("儲存設定失敗：{err}"));
                                 self.pending_tab_switch = None;
                             }
                         }
                     }
-                    if ui.button("捨棄變更並離開").clicked() {
+                    if ui.button("捨棄").clicked() {
                         self.revert_settings_to_saved();
-                        self.logs.push("ℹ️ 已捨棄未儲存的設定變更。".to_string());
+                        self.logs.push("已捨棄未儲存的設定變更。".to_string());
                         self.active_tab = target;
                         self.pending_tab_switch = None;
                     }
-                    if ui.button("留在設定頁").clicked() {
+                    if ui.button("取消").clicked() {
                         self.pending_tab_switch = None;
                     }
                 });
@@ -559,13 +559,12 @@ impl InsvStitchApp {
         };
 
         ui.horizontal_wrapped(|ui| {
-            ui.small("資源監控：");
             ui.small(cpu_text);
             ui.separator();
             ui.small(ram_text);
             ui.separator();
             ui.small(gpu_text)
-                .on_hover_text("NVIDIA 顯卡透過 nvidia-smi 讀取；轉檔時若要對照工作管理員，請切到 GPU 的 Video Encode 圖表。");
+                .on_hover_text("NVIDIA 顯卡透過 nvidia-smi 讀取；對照工作管理員請看 Video Encode 圖表。");
         });
     }
 
@@ -604,19 +603,19 @@ impl InsvStitchApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if has_pause {
                             let label = if pause_requested {
-                                "⏳ 暫停中..."
+                                "暫停中..."
                             } else {
-                                "⏸ 暫停"
+                                "暫停"
                             };
                             if ui
                                 .add_enabled(!pause_requested, egui::Button::new(label))
-                                .on_hover_text("保留目前已完成檔案，並在當前檔案結束後安全暫停，剩餘項目會記錄以便下次續傳。")
+                                .on_hover_text("完成當前檔案後安全暫停，並保留進度以便續傳。")
                                 .clicked()
                             {
                                 want_pause = true;
                             }
                         }
-                        ui.label(format!("已耗時 {}｜{eta_text}", format_duration(elapsed)));
+                        ui.label(format!("{}｜{eta_text}", format_duration(elapsed)));
                     });
                 });
                 let bar = if total > 0 {
@@ -654,12 +653,12 @@ impl InsvStitchApp {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
                 egui::Color32::from_rgb(120, 220, 140),
-                format!("🎉 發現新正式版 {tag} 可安裝（目前 v{cur}）"),
+                format!("新版本 {tag} 可安裝（目前 v{cur}）"),
             );
-            if ui.button("開啟下載頁面").clicked() {
+            if ui.button("下載").clicked() {
                 open_url_in_browser(&url);
             }
-            if ui.button("稍後提醒").clicked() {
+            if ui.button("忽略").clicked() {
                 self.update_banner_dismissed = true;
             }
         });
@@ -698,19 +697,19 @@ impl eframe::App for InsvStitchApp {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.heading(format!(
-                    "insv-stitch 360° 工作台 v{}",
+                    "insv-stitch v{}",
                     env!("CARGO_PKG_VERSION")
                 ));
                 ui.separator();
                 let settings_label = if self.is_settings_dirty() {
-                    "⚙️ 路徑與畫質設定 *"
+                    "設定 *"
                 } else {
-                    "⚙️ 路徑與畫質設定"
+                    "設定"
                 };
                 for (tab, label) in [
-                    (ActiveTab::Stitch, "🎬 拼接轉檔"),
-                    (ActiveTab::Merge, "🎞️ 時間軸合併"),
-                    (ActiveTab::Doctor, "🩺 環境檢查"),
+                    (ActiveTab::Stitch, "拼接轉檔"),
+                    (ActiveTab::Merge, "時間軸合併"),
+                    (ActiveTab::Doctor, "環境檢查"),
                     (ActiveTab::Settings, settings_label),
                 ] {
                     if ui.selectable_label(self.active_tab == tab, label).clicked() {
@@ -720,11 +719,11 @@ impl eframe::App for InsvStitchApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.busy {
                         ui.spinner();
-                        ui.label("任務執行中");
+                        ui.label("執行中");
                     } else {
                         ui.label("就緒");
                     }
-                    ui.menu_button("🔄 更新", |ui| {
+                    ui.menu_button("更新", |ui| {
                         if ui.button("重新檢查 GitHub 版本").clicked() {
                             self.update_banner_dismissed = false;
                             self.update_rx = Some(spawn_update_check());
@@ -773,7 +772,7 @@ impl eframe::App for InsvStitchApp {
                 self.show_progress_bar(ui);
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    ui.strong("處理紀錄");
+                    ui.strong("紀錄");
                     if ui.button("清除").clicked() {
                         self.logs.clear();
                     }

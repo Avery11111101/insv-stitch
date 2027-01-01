@@ -14,13 +14,13 @@ use eframe::egui;
 use std::path::PathBuf;
 
 pub(crate) fn show_doctor_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
-    ui.heading("環境檢查與暫存清理");
-    ui.label("確認 MediaSDK、10-bit / HDR / Dolby Vision 支援、FFmpeg、ExifTool 與磁碟空間是否就緒。");
-    ui.add_space(8.0);
+    ui.heading("環境檢查")
+        .on_hover_text("檢查 MediaSDK、10-bit / HDR / Dolby Vision、FFmpeg、ExifTool 與磁碟空間。");
+    ui.add_space(6.0);
 
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(!app.busy, egui::Button::new("🔄 立即檢查環境"))
+            .add_enabled(!app.busy, egui::Button::new("檢查環境"))
             .on_hover_text(tip::TIP_RUN_DOCTOR)
             .clicked()
         {
@@ -32,25 +32,25 @@ pub(crate) fn show_doctor_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             });
         }
         if ui
-            .add_enabled(!app.busy, egui::Button::new("🧹 清理殘留暫存"))
+            .add_enabled(!app.busy, egui::Button::new("清理暫存"))
             .on_hover_text(tip::TIP_CLEAN_TMP)
             .clicked()
         {
             let temp_root = app.config.temp_root_dir.clone();
-            app.spawn_task("清理殘留暫存資料夾", move |_tx, _pause| {
+            app.spawn_task("清理暫存", move |_tx, _pause| {
                 let count = clean_orphan_jobs(&temp_root)?;
                 Ok(format!(
-                    "已清理 {count} 個殘留暫存資料夾（{}）",
+                    "已清理 {count} 個殘留暫存（{}）",
                     temp_root.display()
                 ))
             });
         }
     });
 
-    ui.add_space(10.0);
+    ui.add_space(8.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         if app.doctor_lines.is_empty() {
-            ui.label("尚未執行檢查，請點擊「立即檢查環境」。");
+            ui.label("尚未檢查");
         } else {
             for line in &app.doctor_lines {
                 ui.label(line);
@@ -60,28 +60,28 @@ pub(crate) fn show_doctor_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
 }
 
 pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
-    ui.heading("360° 素材拼接轉檔");
-    ui.label("照順序完成「選取來源 → 篩選時間（選填）→ 預覽清單 → 開始轉檔」，底部會即時顯示進度條與預估剩餘時間。");
-    ui.add_space(8.0);
+    ui.heading("拼接轉檔")
+        .on_hover_text("依序完成「來源 → 執行 → 清單」，底部會顯示進度與預估剩餘時間。");
+    ui.add_space(6.0);
 
     let field_w = (ui.available_width() - 340.0).max(160.0);
     let busy = app.busy;
 
-    // 步驟 1：來源與篩選條件
+    // 1. 來源
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("步驟 1：選擇素材來源與時間範圍");
+        ui.strong("1. 來源");
         ui.add_space(4.0);
         egui::Grid::new("stitch_grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label("素材來源：").on_hover_text(tip::TIP_SCAN_INPUT);
+                ui.label("來源").on_hover_text(tip::TIP_SCAN_INPUT);
                 ui.horizontal(|ui| {
                     if ui
                         .add(
                             egui::TextEdit::singleline(&mut app.scan_input)
                                 .desired_width(field_w)
-                                .hint_text("留空自動偵測記憶卡，或選取資料夾／多個檔案"),
+                                .hint_text("留空自動偵測記憶卡"),
                         )
                         .on_hover_text(tip::TIP_SCAN_INPUT)
                         .changed()
@@ -89,8 +89,8 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         app.manual_sources.clear();
                     }
                     if ui
-                        .add_enabled(!busy, egui::Button::new("選資料夾..."))
-                        .on_hover_text("開啟資料夾視窗，選取存放 .insv / .insp 的資料夾")
+                        .add_enabled(!busy, egui::Button::new("資料夾"))
+                        .on_hover_text("選取存放 .insv / .insp 的資料夾")
                         .clicked()
                     {
                         app.spawn_picker(
@@ -101,8 +101,8 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         );
                     }
                     if ui
-                        .add_enabled(!busy, egui::Button::new("選多檔..."))
-                        .on_hover_text("可按住 Ctrl / Shift 同時選取多個 .insv / .insp 檔案")
+                        .add_enabled(!busy, egui::Button::new("多檔"))
+                        .on_hover_text("可按 Ctrl / Shift 同時選取多個 .insv / .insp")
                         .clicked()
                     {
                         app.spawn_picker(
@@ -116,17 +116,17 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("起始時間：").on_hover_text(tip::TIP_FILTER_FROM);
+                ui.label("起").on_hover_text(tip::TIP_FILTER_FROM);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.filter_from)
                             .desired_width(210.0)
-                            .hint_text("選填，例如 2027-01-01 13:00"),
+                            .hint_text("YYYY-MM-DD HH:MM"),
                     )
                     .on_hover_text(tip::TIP_FILTER_FROM);
                     if ui
-                        .button("選日期...")
-                        .on_hover_text("開啟日期與時間選取視窗（套用後仍可手動修改）")
+                        .button("日期")
+                        .on_hover_text("開啟日期與時間選取視窗")
                         .clicked()
                     {
                         app.dt_picker.open_for(DateTimeTarget::From, &app.filter_from);
@@ -137,17 +137,17 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("結束時間：").on_hover_text(tip::TIP_FILTER_TO);
+                ui.label("迄").on_hover_text(tip::TIP_FILTER_TO);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.filter_to)
                             .desired_width(210.0)
-                            .hint_text("選填，例如 2027-01-01 15:00"),
+                            .hint_text("YYYY-MM-DD HH:MM"),
                     )
                     .on_hover_text(tip::TIP_FILTER_TO);
                     if ui
-                        .button("選日期...")
-                        .on_hover_text("開啟日期與時間選取視窗（套用後仍可手動修改）")
+                        .button("日期")
+                        .on_hover_text("開啟日期與時間選取視窗")
                         .clicked()
                     {
                         app.dt_picker.open_for(DateTimeTarget::To, &app.filter_to);
@@ -190,20 +190,19 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     });
 
     ui.add_space(8.0);
-    // 步驟 2：執行選項與操作
+    // 2. 執行
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("步驟 2：確認執行方式");
-        ui.checkbox(&mut app.stitch_dry_run, "模擬預覽模式（只檢查與預估，不實際寫出檔案）")
-            .on_hover_text(tip::TIP_STITCH_DRY_RUN);
-        ui.checkbox(
-            &mut app.stitch_auto_merge,
-            "拼接轉檔完成後，自動依時間順序合成為單一 360° MP4（含 360° 球面標籤）",
-        )
-        .on_hover_text(tip::TIP_STITCH_AUTO_MERGE);
+        ui.strong("2. 執行");
+        ui.horizontal_wrapped(|ui| {
+            ui.checkbox(&mut app.stitch_dry_run, "模擬預覽")
+                .on_hover_text(tip::TIP_STITCH_DRY_RUN);
+            ui.checkbox(&mut app.stitch_auto_merge, "轉檔後自動合併")
+                .on_hover_text(tip::TIP_STITCH_AUTO_MERGE);
+        });
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!busy, egui::Button::new("🔎 掃描並列出素材"))
+                .add_enabled(!busy, egui::Button::new("掃描"))
                 .on_hover_text(tip::TIP_SCAN_BTN)
                 .clicked()
             {
@@ -220,15 +219,11 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
             }
             let btn_label = if app.stitch_auto_merge {
-                if app.stitch_dry_run {
-                    "➡️ 下一步：確認合併預覽"
-                } else {
-                    "➡️ 下一步：確認時間軸合併"
-                }
+                "下一步 →"
             } else if app.stitch_dry_run {
-                "🚀 開始模擬預覽"
+                "模擬預覽"
             } else {
-                "🚀 開始批次轉檔"
+                "開始轉檔"
             };
             if ui
                 .add_enabled(!busy, egui::Button::new(btn_label))
@@ -322,17 +317,17 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     });
 
     ui.add_space(8.0);
-    // 步驟 3：掃描結果清單
+    // 3. 清單
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong(format!("待處理素材清單（{} 筆）", app.scanned_files.len()));
+        ui.strong(format!("3. 清單（{}）", app.scanned_files.len()));
         if app.scanned_files.is_empty() {
-            ui.label("尚無清單，請先點擊「掃描並列出素材」。");
+            ui.label("尚無素材");
         } else {
             for p in &app.scanned_files {
                 let mode = if is_ascii_path(p) {
                     "直讀"
                 } else {
-                    "安全連結"
+                    "連結"
                 };
                 ui.label(format!("[{mode}] {}", p.display()));
             }
@@ -341,9 +336,9 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
 }
 
 pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
-    ui.heading("多檔時間軸合併為單一 YouTube 360° 影片");
-    ui.label("自動依拍攝時間排序合併、統一 HDR/SDR 色彩、優先使用 GPU 加速轉碼，並補寫 360° 球面標籤。");
-    ui.add_space(8.0);
+    ui.heading("時間軸合併")
+        .on_hover_text("自動依拍攝時間排序合併、統一 HDR/SDR 色彩、優先使用 GPU 加速轉碼，並補寫 360° 球面標籤。");
+    ui.add_space(6.0);
 
     let field_w = (ui.available_width() - 270.0).max(160.0);
     let mut pick_req: Option<(PickerTarget, PickerKind)> = None;
@@ -357,19 +352,12 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.colored_label(
                 egui::Color32::from_rgb(120, 220, 140),
-                format!(
-                    "🔗 自動化流程確認：共 {} 筆素材已自動依拍攝時間排序",
-                    sources_preview.len()
-                ),
-            );
-            ui.small("總進度 0%～70% 為多檔拼接轉檔完成，70%～100% 為時間軸合併與 360° 球面標籤補寫。請確認下方設定與順序後按確定開始執行。");
+                format!("自動流程已載入 {} 筆素材", sources_preview.len()),
+            )
+            .on_hover_text("總進度 0%～70% 為多檔拼接轉檔，70%～100% 為時間軸合併與 360° 球面標籤補寫。");
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let confirm_label = if dry_run {
-                    "✅ 確定並開始模擬預覽"
-                } else {
-                    "✅ 確定並開始拼接與合併"
-                };
+                let confirm_label = if dry_run { "開始預覽" } else { "開始執行" };
                 if ui
                     .add_enabled(!busy, egui::Button::new(confirm_label))
                     .clicked()
@@ -377,7 +365,7 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     confirm_start = true;
                 }
                 if ui
-                    .add_enabled(!busy, egui::Button::new("取消自動化流程"))
+                    .add_enabled(!busy, egui::Button::new("取消"))
                     .clicked()
                 {
                     cancel_auto = true;
@@ -391,19 +379,19 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
         } else if cancel_auto {
             app.pending_auto_merge_sources = None;
             app.active_tab = super::ActiveTab::Stitch;
-            app.logs.push("ℹ️ 已取消自動化合併流程並返回「拼接轉檔」。".to_string());
+            app.logs.push("已取消自動合併流程。".to_string());
             return;
         }
     }
 
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("步驟 1：選擇合併資料夾與輸出位置");
+        ui.strong("1. 路徑");
         ui.add_space(4.0);
         egui::Grid::new("merge_grid")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
-                ui.label("素材資料夾：").on_hover_text(tip::TIP_MERGE_INPUT_DIR);
+                ui.label("來源").on_hover_text(tip::TIP_MERGE_INPUT_DIR);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.merge_input_dir)
@@ -411,8 +399,8 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     )
                     .on_hover_text(tip::TIP_MERGE_INPUT_DIR);
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
-                        .on_hover_text("開啟資料夾瀏覽視窗，選擇要合併的素材目錄")
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
+                        .on_hover_text("選擇要合併的素材資料夾")
                         .clicked()
                     {
                         pick_req = Some((
@@ -425,7 +413,7 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("輸出 MP4 檔案：").on_hover_text(tip::TIP_MERGE_OUTPUT_PATH);
+                ui.label("輸出").on_hover_text(tip::TIP_MERGE_OUTPUT_PATH);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.merge_output_path)
@@ -433,8 +421,8 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     )
                     .on_hover_text(tip::TIP_MERGE_OUTPUT_PATH);
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
-                        .on_hover_text("選擇合併後 MP4 的儲存位置與檔名")
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
+                        .on_hover_text("選擇合併後 MP4 的儲存位置")
                         .clicked()
                     {
                         pick_req = Some((
@@ -456,22 +444,17 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
 
     ui.add_space(8.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("步驟 2：合併選項");
-        if ui
-            .checkbox(
-                &mut app.merge_include_photos,
-                "將目錄內 360° 照片（.jpg / .jpeg / .png）依拍攝時間插播至影片",
-            )
-            .on_hover_text(tip::TIP_MERGE_INCLUDE_PHOTOS)
-            .changed()
-            && is_auto_confirm
-        {
-            app.refresh_auto_merge_timeline();
-        }
-        if app.merge_include_photos {
-            ui.horizontal(|ui| {
-                ui.label("每張照片停留秒數：")
-                    .on_hover_text(tip::TIP_MERGE_PHOTO_DURATION);
+        ui.strong("2. 選項");
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(&mut app.merge_include_photos, "插播照片")
+                .on_hover_text(tip::TIP_MERGE_INCLUDE_PHOTOS)
+                .changed()
+                && is_auto_confirm
+            {
+                app.refresh_auto_merge_timeline();
+            }
+            if app.merge_include_photos {
                 ui.add(
                     egui::DragValue::new(&mut app.merge_photo_duration)
                         .range(1.0..=60.0)
@@ -479,30 +462,21 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         .suffix(" 秒"),
                 )
                 .on_hover_text(tip::TIP_MERGE_PHOTO_DURATION);
-            });
-        }
-        ui.checkbox(
-            &mut app.merge_force_sdr,
-            "強制統一轉換為 SDR（避免 HDR/SDR 混剪色彩異常）",
-        )
-        .on_hover_text(tip::TIP_MERGE_FORCE_SDR);
-        ui.checkbox(
-            &mut app.merge_prefer_gpu,
-            "優先使用 GPU 硬體加速轉碼（不支援時自動回退 CPU）",
-        )
-        .on_hover_text(tip::TIP_MERGE_PREFER_GPU);
-        ui.checkbox(
-            &mut app.merge_dry_run,
-            "模擬預覽模式（只顯示合併順序與編碼器，不實際輸出）",
-        )
-        .on_hover_text(tip::TIP_MERGE_DRY_RUN);
+            }
+            ui.checkbox(&mut app.merge_force_sdr, "強制 SDR")
+                .on_hover_text(tip::TIP_MERGE_FORCE_SDR);
+            ui.checkbox(&mut app.merge_prefer_gpu, "GPU 加速")
+                .on_hover_text(tip::TIP_MERGE_PREFER_GPU);
+            ui.checkbox(&mut app.merge_dry_run, "模擬預覽")
+                .on_hover_text(tip::TIP_MERGE_DRY_RUN);
+        });
 
         if !is_auto_confirm {
             ui.add_space(6.0);
             let btn_label = if app.merge_dry_run {
-                "🎞️ 開始模擬預覽合併計畫"
+                "預覽合併"
             } else {
-                "🎞️ 開始時間軸合併"
+                "開始合併"
             };
             if ui
                 .add_enabled(!busy, egui::Button::new(btn_label))
@@ -568,8 +542,8 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
 }
 
 pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
-    ui.heading("路徑與轉檔畫質設定");
-    ui.label("所有欄位皆可手動調整，也可以點擊右側「瀏覽...」或「預設...」快速選取；滑鼠移到各項上會顯示詳細說明。");
+    ui.heading("設定")
+        .on_hover_text("所有欄位皆可手動調整或點右側按鈕選取；滑鼠移到各項上可看詳細說明。");
     ui.add_space(6.0);
 
     let field_w = (ui.available_width() - 320.0).max(160.0);
@@ -577,14 +551,14 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     let busy = app.busy;
 
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("工具與資料夾路徑");
+        ui.strong("路徑");
         ui.add_space(4.0);
         egui::Grid::new("settings_paths")
             .num_columns(2)
             .spacing([12.0, 6.0])
             .show(ui, |ui| {
                 let mut sdk = app.config.sdk_exe_path.to_string_lossy().into_owned();
-                ui.label("MediaSDK 執行檔：").on_hover_text(tip::TIP_SDK_EXE);
+                ui.label("MediaSDK").on_hover_text(tip::TIP_SDK_EXE);
                 ui.horizontal(|ui| {
                     if ui
                         .add(egui::TextEdit::singleline(&mut sdk).desired_width(field_w))
@@ -594,7 +568,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         app.config.sdk_exe_path = PathBuf::from(sdk);
                     }
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_SDK_EXE)
                         .clicked()
                     {
@@ -610,7 +584,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 ui.end_row();
 
                 let mut models = app.config.model_root_dir.to_string_lossy().into_owned();
-                ui.label("models 目錄：").on_hover_text(tip::TIP_MODELS_DIR);
+                ui.label("models").on_hover_text(tip::TIP_MODELS_DIR);
                 ui.horizontal(|ui| {
                     if ui
                         .add(egui::TextEdit::singleline(&mut models).desired_width(field_w))
@@ -620,7 +594,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         app.config.model_root_dir = PathBuf::from(models);
                     }
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_MODELS_DIR)
                         .clicked()
                     {
@@ -635,7 +609,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 ui.end_row();
 
                 let mut tmp = app.config.temp_root_dir.to_string_lossy().into_owned();
-                ui.label("純英文暫存目錄：").on_hover_text(tip::TIP_TEMP_DIR);
+                ui.label("暫存目錄").on_hover_text(tip::TIP_TEMP_DIR);
                 ui.horizontal(|ui| {
                     if ui
                         .add(egui::TextEdit::singleline(&mut tmp).desired_width(field_w))
@@ -645,7 +619,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         app.config.temp_root_dir = PathBuf::from(tmp);
                     }
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_TEMP_DIR)
                         .clicked()
                     {
@@ -660,7 +634,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 ui.end_row();
 
                 let mut out = app.config.output_dir.to_string_lossy().into_owned();
-                ui.label("輸出資料夾：").on_hover_text(tip::TIP_OUTPUT_DIR);
+                ui.label("輸出目錄").on_hover_text(tip::TIP_OUTPUT_DIR);
                 ui.horizontal(|ui| {
                     if ui
                         .add(egui::TextEdit::singleline(&mut out).desired_width(field_w))
@@ -670,7 +644,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         app.config.output_dir = PathBuf::from(out);
                     }
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_OUTPUT_DIR)
                         .clicked()
                     {
@@ -684,7 +658,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("ffprobe 執行檔：").on_hover_text(tip::TIP_FFPROBE);
+                ui.label("ffprobe").on_hover_text(tip::TIP_FFPROBE);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.config.ffprobe_path)
@@ -692,7 +666,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     )
                     .on_hover_text(tip::TIP_FFPROBE);
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_FFPROBE)
                         .clicked()
                     {
@@ -707,7 +681,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("ffmpeg 執行檔：").on_hover_text(tip::TIP_FFMPEG);
+                ui.label("ffmpeg").on_hover_text(tip::TIP_FFMPEG);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.config.ffmpeg_path)
@@ -715,7 +689,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     )
                     .on_hover_text(tip::TIP_FFMPEG);
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_FFMPEG)
                         .clicked()
                     {
@@ -730,7 +704,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("ExifTool 執行檔：").on_hover_text(tip::TIP_EXIFTOOL);
+                ui.label("ExifTool").on_hover_text(tip::TIP_EXIFTOOL);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.config.exiftool_path)
@@ -738,7 +712,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     )
                     .on_hover_text(tip::TIP_EXIFTOOL);
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_EXIFTOOL)
                         .clicked()
                     {
@@ -753,7 +727,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("spatial-media 路徑（選填）：")
+                ui.label("spatial-media")
                     .on_hover_text(tip::TIP_SPATIAL_MEDIA);
                 ui.horizontal(|ui| {
                     ui.add(
@@ -762,7 +736,7 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     )
                     .on_hover_text(tip::TIP_SPATIAL_MEDIA);
                     if ui
-                        .add_enabled(!busy, egui::Button::new("瀏覽..."))
+                        .add_enabled(!busy, egui::Button::new("瀏覽"))
                         .on_hover_text(tip::TIP_SPATIAL_MEDIA)
                         .clicked()
                     {
@@ -776,15 +750,15 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("輸出解析度：").on_hover_text(tip::TIP_OUTPUT_SIZE);
+                ui.label("解析度").on_hover_text(tip::TIP_OUTPUT_SIZE);
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::TextEdit::singleline(&mut app.output_size_text)
                             .desired_width(180.0)
-                            .hint_text("留空自動原畫質"),
+                            .hint_text("自動"),
                     )
                     .on_hover_text(tip::TIP_OUTPUT_SIZE);
-                    ui.menu_button("預設...", |ui| {
+                    ui.menu_button("預設", |ui| {
                         if ui.button("原畫質（自動）").clicked() {
                             app.output_size_text.clear();
                             ui.close_menu();
@@ -803,11 +777,11 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 });
                 ui.end_row();
 
-                ui.label("碼率（bps）：").on_hover_text(tip::TIP_BITRATE);
+                ui.label("碼率").on_hover_text(tip::TIP_BITRATE);
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut app.bitrate_text).desired_width(180.0))
                         .on_hover_text(tip::TIP_BITRATE);
-                    ui.menu_button("預設...", |ui| {
+                    ui.menu_button("預設", |ui| {
                         for (label, val) in [
                             ("跟隨原件（0）", "0"),
                             ("50 Mbps", "50000000"),
@@ -831,11 +805,11 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
 
     ui.add_space(8.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("畫質與拼接功能");
+        ui.strong("畫質");
         ui.add_space(4.0);
         let p = &mut app.config.default_preset;
         ui.horizontal_wrapped(|ui| {
-            ui.label("拼接演算法：")
+            ui.label("拼接")
                 .on_hover_text("滑鼠移到各演算法按鈕上可查看優缺點與適用場景");
             ui.selectable_value(&mut p.stitch_type, StitchType::Optflow, "optflow")
                 .on_hover_text(tip::TIP_STITCH_OPTFLOW);
@@ -847,41 +821,37 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 .on_hover_text(tip::TIP_STITCH_DYNAMIC);
         });
         ui.horizontal_wrapped(|ui| {
-            ui.label("HDR 模式：")
+            ui.label("HDR")
                 .on_hover_text("滑鼠移到各模式上可查看平台支援與輸出行為說明");
             ui.selectable_value(&mut p.hdr_mode, HdrMode::Off, "關閉")
                 .on_hover_text(tip::TIP_HDR_OFF);
-            ui.selectable_value(&mut p.hdr_mode, HdrMode::Auto, "自動 (10-bit)")
+            ui.selectable_value(&mut p.hdr_mode, HdrMode::Auto, "自動")
                 .on_hover_text(tip::TIP_HDR_AUTO);
-            ui.selectable_value(
-                &mut p.hdr_mode,
-                HdrMode::DolbyVision,
-                "Dolby Vision（僅 macOS M 系列）",
-            )
-            .on_hover_text(tip::TIP_HDR_DOLBY);
+            ui.selectable_value(&mut p.hdr_mode, HdrMode::DolbyVision, "Dolby Vision")
+                .on_hover_text(tip::TIP_HDR_DOLBY);
         });
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut p.enable_h265_encoder, "H.265 編碼")
+            ui.checkbox(&mut p.enable_h265_encoder, "H.265")
                 .on_hover_text(tip::TIP_H265);
-            ui.checkbox(&mut p.enable_10bit, "10-bit 輸出")
+            ui.checkbox(&mut p.enable_10bit, "10-bit")
                 .on_hover_text(tip::TIP_10BIT);
-            ui.checkbox(&mut p.enable_deflicker, "Deflicker 去閃爍")
+            ui.checkbox(&mut p.enable_deflicker, "去閃爍")
                 .on_hover_text(tip::TIP_DEFLICKER);
-            ui.checkbox(&mut p.enable_flowstate, "FlowState 防手震")
+            ui.checkbox(&mut p.enable_flowstate, "防手震")
                 .on_hover_text(tip::TIP_FLOWSTATE);
-            ui.checkbox(&mut p.enable_directionlock, "Direction Lock 方向鎖定")
+            ui.checkbox(&mut p.enable_directionlock, "方向鎖定")
                 .on_hover_text(tip::TIP_DIRECTION_LOCK);
-            ui.checkbox(&mut p.enable_stitchfusion, "StitchFusion 接縫融合")
+            ui.checkbox(&mut p.enable_stitchfusion, "接縫融合")
                 .on_hover_text(tip::TIP_STITCH_FUSION);
             ui.checkbox(&mut p.enable_denoise, "降噪")
                 .on_hover_text(tip::TIP_DENOISE);
             ui.checkbox(&mut p.enable_defringe, "去紫邊")
                 .on_hover_text(tip::TIP_DEFRINGE);
-            ui.checkbox(&mut p.inject_spatial_media, "注入 YouTube 360° 球面標籤")
+            ui.checkbox(&mut p.inject_spatial_media, "360° 標籤")
                 .on_hover_text(tip::TIP_SPATIAL_MEDIA_INJECT);
-            ui.checkbox(&mut p.preserve_camera_metadata, "保留／補寫相機中繼資料")
+            ui.checkbox(&mut p.preserve_camera_metadata, "相機資訊")
                 .on_hover_text(tip::TIP_PRESERVE_METADATA);
         });
     });
@@ -892,16 +862,16 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     let dirty = app.is_settings_dirty();
     ui.horizontal(|ui| {
         if ui
-            .button("💾 儲存設定")
+            .button("儲存")
             .on_hover_text(tip::TIP_SAVE_CONFIG)
             .clicked()
         {
             if let Err(err) = app.save_settings_from_ui() {
-                app.logs.push(format!("❌ 儲存設定失敗：{err}"));
+                app.logs.push(format!("儲存設定失敗：{err}"));
             }
         }
         if ui
-            .button("↩ 重設為預設值")
+            .button("重設")
             .on_hover_text(tip::TIP_RESET_CONFIG)
             .clicked()
         {
@@ -914,13 +884,14 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             app.image_seq_dir_text.clear();
             app.export_frame_idx_text.clear();
             app.logs
-                .push("ℹ️ 已還原為預設設定（尚未寫入檔案）。".to_string());
+                .push("已還原為預設值（尚未寫入 config.json）。".to_string());
         }
         if dirty {
             ui.colored_label(
                 egui::Color32::from_rgb(240, 190, 90),
-                "⚠️ 尚有未儲存的變更",
-            );
+                "未儲存",
+            )
+            .on_hover_text("有變更尚未寫入 config.json，請按「儲存」。");
         }
     });
 }
