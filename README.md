@@ -132,8 +132,9 @@ cargo run -- clean-tmp
 - `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查與照片插播轉段
 - `src/merge_encoder.rs`：FFmpeg GPU 編碼器實際可用性探測（VideoToolbox / NVENC / AMF / QSV）、硬體解碼（`-hwaccel`）與速度／畫質調校參數
 - `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）、`updater.rs`（GitHub 正式版／預發佈版自動檢查與手動更新入口）與 `tooltips.rs`（全功能懸停說明）
-- `src/state.rs`：JSON 任務佇列與斷點續傳紀錄
-- `src/pipeline.rs`：四層轉檔管線編排
+- `src/state.rs`：JSON 任務佇列與斷點續傳紀錄（含暫停待續傳標記 `mark_pending`）
+- `src/pipeline.rs`：四層轉檔管線編排（支援即時進度回報與中途暫停／續傳）
+- `src/process_util.rs`：統一封裝外部子行程呼叫（Windows 套用 `CREATE_NO_WINDOW` 消除閃爍黑框）
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼
 
 ## 第三方授權聲明
@@ -145,7 +146,12 @@ cargo run -- clean-tmp
 ### 已完成版本與功能
 - [x] **CLI 版（Windows x64 & macOS Apple Silicon arm64）**：單檔 `.insv` → `.mp4`、`.insp` → `.jpg` 一對一拼接、中繼資料補寫、360° 球面標籤與 HDR/10-bit 旗標驗證。
 - [x] **GUI 桌面版（Windows & macOS，可選 `--features gui`）**：極簡平面視窗介面（無陰影、無圓角、隨視窗自由縮放），整合環境健檢、掃描轉檔、時間軸合併與設定；Windows Release 雙擊啟動時自動隱藏終端機視窗，帶 CLI 參數呼叫時仍可附加父層終端機輸出。
-- [x] **GUI 原生資料夾／檔案瀏覽與全功能懸停說明**：來源與所有路徑欄位皆提供原生「瀏覽...」按鈕，並為拼接演算法（優缺點與適用情境）、MediaSDK 取得與解壓後常見位置（如 `bin/MediaSDKTest.exe`、`bin/models`）、HDR 模式及全部功能核取方塊加上滑鼠懸停說明。
+- [x] **GUI 原生資料夾／檔案瀏覽與全功能懸停說明**：來源與所有路徑欄位皆提供原生「瀏覽...」按鈕（支援單檔與「選多檔...」），並為拼接演算法（優缺點與適用情境）、MediaSDK 取得與解壓後常見位置（如 `bin/MediaSDKTest.exe`、`bin/models`）、HDR 模式及全部功能核取方塊加上滑鼠懸停說明。
+- [x] **GUI 步驟卡片式介面、即時進度條／ETA 與日期時間彈窗**：改採直觀步驟排版並移除 CLI 旗標字樣，底部提供即時進度條、目前步驟、已耗時與預估剩餘時間（ETA），並支援起始／結束時間的日期時間互動選取彈窗與解析度／碼率預設選單。
+- [x] **任務中途「⏸ 暫停／續傳」功能**：批次轉檔與時間軸合併皆支援中途暫停，已完成的檔案會保留並紀錄於 `state.json`，下次執行自動跳過已完成項目接續處理。
+- [x] **GitHub 版本自動檢查（正式版／預發佈測試版）**：GUI 啟動時自動於背景檢查 GitHub Releases，有新正式版時顯示頂部通知列，並於「更新」選單支援手動檢視／跳轉至預發佈測試版。
+- [x] **硬體加速實測探測、MediaSDK 3.2.0 GPU 加速與即時資源監控列**：`src/merge_encoder.rs` 升級為編碼器實際可用性探測並自動搭配 `-hwaccel` 硬體解碼與調校參數；`src/sdk.rs` 解析 MediaSDK GPU 加速旗標並傳入 `-image_processing_accel auto`；GUI 底部內建即時 CPU / RAM / GPU 使用率與 VRAM 監控條。
+- [x] **Windows 全域消除子行程閃爍黑框**：透過 `src/process_util.rs` 統一為所有外部工具呼叫（`MediaSDKTest.exe`、`ffmpeg`、`ffprobe`、`where.exe`、`exiftool`、`python`）加上 `CREATE_NO_WINDOW`。
 - [x] **多檔時間軸合成單一 YouTube 360° MP4**：新增 `merge` 子指令與 GUI 頁籤，依拍攝時間排序合併並確保 360° 球面標籤完整。
 - [x] **HDR / SDR 混剪色彩一致性處理**：自動偵測 HDR 與 SDR 混剪並提示轉換，支援 `--force-sdr` 統一輸出為 SDR（BT.709 / `yuv420p`）。
 - [x] **跨規格影片統一轉碼（GPU 優先 / CPU 回退）**：自動偵測 `videotoolbox` / `nvenc` / `amf` / `qsv`，無可用 GPU 時自動回退 `libx265` / `libx264`。
