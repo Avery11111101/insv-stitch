@@ -72,6 +72,22 @@ impl StateStore {
         );
     }
 
+    pub fn mark_pending(&mut self, source_key: &str, output_path: &Path) {
+        if self.is_completed(source_key) {
+            return;
+        }
+        self.jobs.insert(
+            source_key.to_string(),
+            JobRecord {
+                source_path: source_key.to_string(),
+                output_path: output_path.to_string_lossy().into_owned(),
+                status: JobStatus::Pending,
+                last_error: None,
+                has_spherical_metadata: None,
+            },
+        );
+    }
+
     pub fn mark_failed(&mut self, source_key: &str, output_path: &Path, error: String) {
         self.jobs.insert(
             source_key.to_string(),
@@ -98,5 +114,9 @@ mod tests {
         assert!(store.is_completed("a.insv"));
         store.mark_failed("b.insv", Path::new("out/b.mp4"), "boom".to_string());
         assert!(!store.is_completed("b.insv"));
+        store.mark_pending("a.insv", Path::new("out/a.mp4"));
+        assert!(store.is_completed("a.insv"));
+        store.mark_pending("c.insv", Path::new("out/c.mp4"));
+        assert_eq!(store.jobs.get("c.insv").unwrap().status, JobStatus::Pending);
     }
 }

@@ -19,6 +19,14 @@ use crate::staging::{
 };
 use crate::state::StateStore;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 批次轉檔執行結果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BatchOutcome {
+    Completed,
+    Paused { completed: usize, remaining: usize },
+}
 
 /// 即時進度回報資訊（供 GUI 進度條與預估剩餘時間使用）。
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
@@ -54,9 +62,27 @@ pub fn run_batch_with_progress<FLog, FProg>(
     preset: &StitchPreset,
     sources: &[PathBuf],
     dry_run: bool,
+    on_log: FLog,
+    on_progress: FProg,
+) -> Result<(), String>
+where
+    FLog: FnMut(&str),
+    FProg: FnMut(ProgressUpdate),
+{
+    run_batch_with_control(config, preset, sources, dry_run, None, on_log, on_progress)?;
+    Ok(())
+}
+
+/// 執行批次轉檔任務，支援即時進度回報與中途暫停（已完成的檔案會保留並寫入 `state.json`，下次可自動續傳）。
+pub fn run_batch_with_control<FLog, FProg>(
+    config: &AppConfig,
+    preset: &StitchPreset,
+    sources: &[PathBuf],
+    dry_run: bool,
+    pause_flag: Option<&AtomicBool>,
     mut on_log: FLog,
     mut on_progress: FProg,
-) -> Result<(), String>
+) -> Result<BatchOutcome, String>
 where
     FLog: FnMut(&str),
     FProg: FnMut(ProgressUpdate),
@@ -105,6 +131,30 @@ where
     };
 
     for (idx, source) in sources.iter().enumerate() {
+        if pause_flag
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+        {
+            let mut remaining = 0usize;
+            for rest in &sources[idx..] {
+                let r_key = rest.to_string_lossy().into_owned();
+                if !state.is_completed(&r_key) {
+                    let r_fmt = target_format_for_source(rest, &preset.output_format);
+                    let r_out = build_final_output_path(&config.output_dir, rest, &r_fmt);
+                    state.mark_pending(&r_key, &r_out);
+                    remaining += 1;
+                }
+            }
+            state.save(&config.state_file_path)?;
+            on_log(&format!(
+                "⏸️ 已暫停轉檔：已完成 {idx}/{total}，剩餘 {remaining} 筆已記錄為待續傳，下次開始將自動跳過已完成項目。"
+            ));
+            return Ok(BatchOutcome::Paused {
+                completed: idx,
+                remaining,
+            });
+        }
+
         let file_name = source
             .file_name()
             .unwrap_or_default()
@@ -252,7 +302,7 @@ where
         });
     }
 
-    Ok(())
+    Ok(BatchOutcome::Completed)
 }
 
 fn process_single_file<FLog: FnMut(&str)>(

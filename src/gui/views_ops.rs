@@ -6,8 +6,8 @@ use super::tooltips as tip;
 use super::{InsvStitchApp, WorkerMessage};
 use crate::cli::collect_doctor_lines;
 use crate::config::{AppConfig, HdrMode, StitchType};
-use crate::merge::{run_timeline_merge_with_progress, MergeOptions};
-use crate::pipeline::run_batch_with_progress;
+use crate::merge::{run_timeline_merge_with_control, MergeOptions, MergeOutcome};
+use crate::pipeline::{run_batch_with_control, BatchOutcome};
 use crate::scanner::{detect_sd_camera_dirs, filter_by_time_range, is_ascii_path, scan_directory};
 use crate::staging::clean_orphan_jobs;
 use eframe::egui;
@@ -25,7 +25,7 @@ pub(crate) fn show_doctor_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             .clicked()
         {
             let cfg = app.config.clone();
-            app.spawn_task("環境檢查", move |tx| {
+            app.spawn_task("環境檢查", move |tx, _pause| {
                 let lines = collect_doctor_lines(&cfg);
                 let _ = tx.send(WorkerMessage::DoctorLines(lines));
                 Ok("環境檢查完成".to_string())
@@ -37,7 +37,7 @@ pub(crate) fn show_doctor_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             .clicked()
         {
             let temp_root = app.config.temp_root_dir.clone();
-            app.spawn_task("清理殘留暫存資料夾", move |_tx| {
+            app.spawn_task("清理殘留暫存資料夾", move |_tx, _pause| {
                 let count = clean_orphan_jobs(&temp_root)?;
                 Ok(format!(
                     "已清理 {count} 個殘留暫存資料夾（{}）",
@@ -206,7 +206,7 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 let manual = app.manual_sources.clone();
                 let from = non_empty_opt(&app.filter_from);
                 let to = non_empty_opt(&app.filter_to);
-                app.spawn_task("掃描素材", move |tx| {
+                app.spawn_task("掃描素材", move |tx, _pause| {
                     let files =
                         collect_sources_for_gui(input_str, manual, from.as_deref(), to.as_deref())?;
                     let count = files.len();
@@ -232,7 +232,7 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 let dry_run = app.stitch_dry_run;
                 app.spawn_task(
                     if dry_run { "轉檔模擬預覽" } else { "批次拼接轉檔" },
-                    move |tx| {
+                    move |tx, pause| {
                         let files = collect_sources_for_gui(
                             input_str,
                             manual,
@@ -245,11 +245,12 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         let _ = tx.send(WorkerMessage::ScannedFiles(files.clone()));
                         let tx_log = tx.clone();
                         let tx_prog = tx.clone();
-                        run_batch_with_progress(
+                        let outcome = run_batch_with_control(
                             &cfg,
                             &cfg.default_preset,
                             &files,
                             dry_run,
+                            Some(pause.as_ref()),
                             move |line| {
                                 let _ = tx_log.send(WorkerMessage::Log(line.to_string()));
                             },
@@ -257,11 +258,16 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                                 let _ = tx_prog.send(WorkerMessage::Progress(p));
                             },
                         )?;
-                        Ok(if dry_run {
-                            format!("已完成 {} 筆素材的模擬預覽", files.len())
-                        } else {
-                            format!("已完成 {} 筆素材的批次轉檔", files.len())
-                        })
+                        match outcome {
+                            BatchOutcome::Paused { completed, remaining } => Ok(format!(
+                                "已暫停轉檔：已完成 {completed} 筆（已保留），剩餘 {remaining} 筆待續傳"
+                            )),
+                            BatchOutcome::Completed => Ok(if dry_run {
+                                format!("已完成 {} 筆素材的模擬預覽", files.len())
+                            } else {
+                                format!("已完成 {} 筆素材的批次轉檔", files.len())
+                            }),
+                        }
                     },
                 );
             }
@@ -412,26 +418,31 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 prefer_gpu: app.merge_prefer_gpu,
                 dry_run: app.merge_dry_run,
             };
-            app.spawn_task("時間軸合併", move |tx| {
+            app.spawn_task("時間軸合併", move |tx, pause| {
                 let tx_log = tx.clone();
                 let tx_prog = tx.clone();
-                let report = run_timeline_merge_with_progress(
+                match run_timeline_merge_with_control(
                     &cfg,
                     &options,
+                    Some(pause.as_ref()),
                     move |line| {
                         let _ = tx_log.send(WorkerMessage::Log(line.to_string()));
                     },
                     move |p| {
                         let _ = tx_prog.send(WorkerMessage::Progress(p));
                     },
-                )?;
-                Ok(format!(
-                    "時間軸合併結束：{} 支影片、{} 張照片、轉碼 {} 段｜{}",
-                    report.video_count,
-                    report.photo_count,
-                    report.transcoded_count,
-                    report.encoder_used.label()
-                ))
+                )? {
+                    MergeOutcome::Paused { completed, remaining } => Ok(format!(
+                        "時間軸合併已暫停：已完成分段 {completed} 段，剩餘 {remaining} 個項目尚未處理"
+                    )),
+                    MergeOutcome::Completed(report) => Ok(format!(
+                        "時間軸合併結束：{} 支影片、{} 張照片、轉碼 {} 段｜{}",
+                        report.video_count,
+                        report.photo_count,
+                        report.transcoded_count,
+                        report.encoder_used.label()
+                    )),
+                }
             });
         }
     });

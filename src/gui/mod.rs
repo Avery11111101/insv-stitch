@@ -10,6 +10,7 @@ mod datetime_picker;
 mod dialog;
 mod monitor;
 mod tooltips;
+mod updater;
 mod views_ops;
 
 use crate::config::AppConfig;
@@ -17,9 +18,12 @@ use crate::pipeline::ProgressUpdate;
 use datetime_picker::{DateTimePickerState, DateTimeTarget};
 use dialog::{pick_paths, PickerKind, PickerTarget};
 use monitor::ResourceMonitor;
+use updater::{check_github_updates, open_url_in_browser, UpdateStatus};
 use eframe::egui;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
+use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
@@ -71,12 +75,17 @@ pub struct InsvStitchApp {
     pub(crate) bitrate_text: String,
     pub(crate) spatial_media_text: String,
 
-    // 即時進度、系統資源監控與背景任務
+    // 即時進度、系統資源監控、更新檢查與背景任務
     pub(crate) progress: Option<ProgressUpdate>,
     pub(crate) task_started_at: Option<Instant>,
     pub(crate) last_task_summary: Option<String>,
     pub(crate) logs: Vec<String>,
     pub(crate) busy: bool,
+    pub(crate) pause_requested: bool,
+    pause_flag: Option<Arc<AtomicBool>>,
+    update_status: Option<UpdateStatus>,
+    update_banner_dismissed: bool,
+    update_rx: Option<Receiver<UpdateStatus>>,
     monitor: ResourceMonitor,
     rx: Option<Receiver<WorkerMessage>>,
 }
@@ -128,6 +137,11 @@ impl InsvStitchApp {
             last_task_summary: None,
             logs: vec!["ℹ️ 已啟動 insv-stitch 桌面工作台。建議先在「環境檢查」確認 MediaSDK 狀態，再開始掃描轉檔。".to_string()],
             busy: false,
+            pause_requested: false,
+            pause_flag: None,
+            update_status: None,
+            update_banner_dismissed: false,
+            update_rx: Some(spawn_update_check()),
             monitor: ResourceMonitor::start(),
             rx: None,
         }
@@ -135,14 +149,20 @@ impl InsvStitchApp {
 
     pub(crate) fn spawn_task<F>(&mut self, title: &str, f: F)
     where
-        F: FnOnce(mpsc::Sender<WorkerMessage>) -> Result<String, String> + Send + 'static,
+        F: FnOnce(mpsc::Sender<WorkerMessage>, Arc<AtomicBool>) -> Result<String, String>
+            + Send
+            + 'static,
     {
         if self.busy {
             self.logs.push("⚠️ 目前仍有任務執行中，請稍候完成。".to_string());
             return;
         }
         let (tx, rx) = mpsc::channel();
+        let pause = Arc::new(AtomicBool::new(false));
+        let pause_worker = Arc::clone(&pause);
         self.rx = Some(rx);
+        self.pause_flag = Some(pause);
+        self.pause_requested = false;
         self.busy = true;
         self.task_started_at = Some(Instant::now());
         self.progress = Some(ProgressUpdate {
@@ -154,9 +174,34 @@ impl InsvStitchApp {
         });
         self.logs.push(format!("▶️ 開始：{title}"));
         thread::spawn(move || {
-            let result = f(tx.clone());
+            let result = f(tx.clone(), pause_worker);
             let _ = tx.send(WorkerMessage::Finished(result));
         });
+    }
+
+    pub(crate) fn request_pause(&mut self) {
+        if let Some(ref flag) = self.pause_flag {
+            flag.store(true, Ordering::Relaxed);
+            self.pause_requested = true;
+            self.logs.push("⏳ 已發出暫停請求，等待目前檔案完成後會安全暫停並保留進度。".to_string());
+        }
+    }
+
+    fn poll_update_check(&mut self) {
+        if let Some(ref rx) = self.update_rx {
+            if let Ok(status) = rx.try_recv() {
+                if status.has_newer_stable {
+                    if let Some(ref st) = status.latest_stable {
+                        self.logs.push(format!(
+                            "🎉 偵測到新正式版 {} 可安裝（目前版本 v{}）。",
+                            st.tag, status.current_version
+                        ));
+                    }
+                }
+                self.update_status = Some(status);
+                self.update_rx = None;
+            }
+        }
     }
 
     pub(crate) fn spawn_picker(&mut self, target: PickerTarget, kind: PickerKind) {
@@ -258,6 +303,8 @@ impl InsvStitchApp {
         }
         if done {
             self.busy = false;
+            self.pause_requested = false;
+            self.pause_flag = None;
             self.rx = None;
             self.task_started_at = None;
             self.progress = None;
@@ -298,52 +345,115 @@ impl InsvStitchApp {
         });
     }
 
-    fn show_progress_bar(&self, ui: &mut egui::Ui) {
+    fn show_progress_bar(&mut self, ui: &mut egui::Ui) {
         if let Some(ref p) = self.progress {
+            let stage = p.stage.clone();
+            let current_item = p.current_item.clone();
+            let completed = p.completed;
+            let total = p.total;
+            let fraction = p.fraction;
             let elapsed = self
                 .task_started_at
                 .map(|t| t.elapsed().as_secs_f64())
                 .unwrap_or(0.0);
-            let eta_text = if p.completed > 0 && p.total > p.completed {
-                let per_item = elapsed / p.completed as f64;
-                let remain = per_item * (p.total - p.completed) as f64;
+            let eta_text = if completed > 0 && total > completed {
+                let per_item = elapsed / completed as f64;
+                let remain = per_item * (total - completed) as f64;
                 format!("預估剩餘 {}", format_duration(remain))
-            } else if p.total > 0 {
+            } else if total > 0 {
                 "正在估算剩餘時間...".to_string()
             } else {
                 "處理中...".to_string()
             };
 
+            let mut want_pause = false;
+            let pause_requested = self.pause_requested;
+            let has_pause = self.pause_flag.is_some();
+
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.strong(&p.stage);
-                    if !p.current_item.is_empty() {
-                        ui.label(format!("｜{}", p.current_item));
+                    ui.strong(&stage);
+                    if !current_item.is_empty() {
+                        ui.label(format!("｜{current_item}"));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if has_pause {
+                            let label = if pause_requested {
+                                "⏳ 暫停中..."
+                            } else {
+                                "⏸ 暫停"
+                            };
+                            if ui
+                                .add_enabled(!pause_requested, egui::Button::new(label))
+                                .on_hover_text("保留目前已完成檔案，並在當前檔案結束後安全暫停，剩餘項目會記錄以便下次續傳。")
+                                .clicked()
+                            {
+                                want_pause = true;
+                            }
+                        }
                         ui.label(format!("已耗時 {}｜{eta_text}", format_duration(elapsed)));
                     });
                 });
-                let bar = if p.total > 0 {
-                    egui::ProgressBar::new(p.fraction.clamp(0.0, 1.0))
+                let bar = if total > 0 {
+                    egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
                         .show_percentage()
                         .animate(true)
-                        .text(format!("{} / {}（{:.0}%）", p.completed, p.total, p.fraction * 100.0))
+                        .text(format!("{completed} / {total}（{:.0}%）", fraction * 100.0))
                 } else {
                     egui::ProgressBar::new(0.0).animate(true).text("分析／執行中...")
                 };
                 ui.add(bar);
             });
+            if want_pause {
+                self.request_pause();
+            }
         } else if let Some(ref summary) = self.last_task_summary {
             ui.label(summary);
         }
     }
+
+    fn show_update_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(ref status) = self.update_status else {
+            return;
+        };
+        if !status.has_newer_stable || self.update_banner_dismissed {
+            return;
+        }
+        let Some(ref stable) = status.latest_stable else {
+            return;
+        };
+        let url = stable.html_url.clone();
+        let tag = stable.tag.clone();
+        let cur = status.current_version.clone();
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(
+                egui::Color32::from_rgb(120, 220, 140),
+                format!("🎉 發現新正式版 {tag} 可安裝（目前 v{cur}）"),
+            );
+            if ui.button("開啟下載頁面").clicked() {
+                open_url_in_browser(&url);
+            }
+            if ui.button("稍後提醒").clicked() {
+                self.update_banner_dismissed = true;
+            }
+        });
+    }
+}
+
+fn spawn_update_check() -> Receiver<UpdateStatus> {
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(check_github_updates());
+    });
+    rx
 }
 
 impl eframe::App for InsvStitchApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_worker();
+        self.poll_update_check();
         if self.busy {
             ctx.request_repaint();
         } else {
@@ -374,8 +484,41 @@ impl eframe::App for InsvStitchApp {
                     } else {
                         ui.label("就緒");
                     }
+                    ui.menu_button("🔄 更新", |ui| {
+                        if ui.button("重新檢查 GitHub 版本").clicked() {
+                            self.update_banner_dismissed = false;
+                            self.update_rx = Some(spawn_update_check());
+                            ui.close_menu();
+                        }
+                        if let Some(ref st) = self.update_status {
+                            ui.separator();
+                            ui.label(format!("目前版本：v{}", st.current_version));
+                            if let Some(ref stable) = st.latest_stable {
+                                if ui.button(format!("正式版：{}（開啟頁面）", stable.tag)).clicked() {
+                                    open_url_in_browser(&stable.html_url);
+                                    ui.close_menu();
+                                }
+                            } else {
+                                ui.label("正式版：尚無已發佈版本");
+                            }
+                            if let Some(ref pre) = st.latest_prerelease {
+                                if ui.button(format!("預發佈測試版：{}（手動更新）", pre.tag)).clicked() {
+                                    open_url_in_browser(&pre.html_url);
+                                    ui.close_menu();
+                                }
+                            } else {
+                                ui.label("預發佈測試版：尚無");
+                            }
+                            if let Some(ref err) = st.error {
+                                ui.colored_label(egui::Color32::from_rgb(220, 170, 90), err);
+                            }
+                        } else {
+                            ui.label("正在背景檢查更新...");
+                        }
+                    });
                 });
             });
+            self.show_update_banner(ui);
             ui.add_space(4.0);
         });
 

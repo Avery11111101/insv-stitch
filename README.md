@@ -131,7 +131,7 @@ cargo run -- clean-tmp
 - `src/metadata.rs`：`ExifTool` 相機 EXIF / `XMP-GPano` 補寫與 `google/spatial-media` YouTube 360° 球面標籤注入
 - `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查與照片插播轉段
 - `src/merge_encoder.rs`：FFmpeg GPU 編碼器實際可用性探測（VideoToolbox / NVENC / AMF / QSV）、硬體解碼（`-hwaccel`）與速度／畫質調校參數
-- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）與 `tooltips.rs`（全功能懸停說明）
+- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）、`updater.rs`（GitHub 正式版／預發佈版自動檢查與手動更新入口）與 `tooltips.rs`（全功能懸停說明）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄
 - `src/pipeline.rs`：四層轉檔管線編排
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼

@@ -23,6 +23,14 @@ use crate::scanner::parse_filename_timestamp;
 use crate::staging::{commit_output_file, new_job_id, JobTempDir};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 時間軸合併執行結果。
+#[derive(Debug, Clone)]
+pub enum MergeOutcome {
+    Completed(MergeReport),
+    Paused { completed: usize, remaining: usize },
+}
 
 /// 時間軸項目類型。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -366,9 +374,29 @@ where
 pub fn run_timeline_merge_with_progress<F, FProg>(
     config: &AppConfig,
     options: &MergeOptions,
+    log: F,
+    on_progress: FProg,
+) -> Result<MergeReport, String>
+where
+    F: FnMut(&str),
+    FProg: FnMut(ProgressUpdate),
+{
+    match run_timeline_merge_with_control(config, options, None, log, on_progress)? {
+        MergeOutcome::Completed(report) => Ok(report),
+        MergeOutcome::Paused { completed, remaining } => Err(format!(
+            "時間軸合併已暫停（已完成 {completed} 段，剩餘 {remaining} 段）"
+        )),
+    }
+}
+
+/// 執行完整時間軸合併管線，支援即時進度回報與中途暫停（已完成的片段會保留在紀錄中）。
+pub fn run_timeline_merge_with_control<F, FProg>(
+    config: &AppConfig,
+    options: &MergeOptions,
+    pause_flag: Option<&AtomicBool>,
     mut log: F,
     mut on_progress: FProg,
-) -> Result<MergeReport, String>
+) -> Result<MergeOutcome, String>
 where
     F: FnMut(&str),
     FProg: FnMut(ProgressUpdate),
@@ -470,7 +498,7 @@ where
             "[dry-run] 預計合併 {video_count} 支影片、{photo_count} 張照片 → {}",
             options.output_path.display()
         ));
-        return Ok(MergeReport {
+        return Ok(MergeOutcome::Completed(MergeReport {
             item_count: items.len(),
             video_count,
             photo_count,
@@ -479,7 +507,7 @@ where
             color_report,
             output_path: options.output_path.clone(),
             has_spherical_metadata: None,
-        });
+        }));
     }
 
     let job_dir = JobTempDir::create(&config.temp_root_dir, &format!("merge_{}", new_job_id(0)))?;
@@ -488,6 +516,21 @@ where
     let mut transcoded_count = 0usize;
 
     for (idx, item) in items.iter().enumerate() {
+        if pause_flag
+            .map(|f| f.load(Ordering::Relaxed))
+            .unwrap_or(false)
+        {
+            let remaining = items.len().saturating_sub(idx);
+            log(&format!(
+                "⏸️ 時間軸合併已暫停：已完成分段 {idx}/{}，剩餘 {remaining} 個項目尚未處理。",
+                items.len()
+            ));
+            return Ok(MergeOutcome::Paused {
+                completed: idx,
+                remaining,
+            });
+        }
+
         let name = item.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         on_progress(ProgressUpdate {
             stage: format!("準備分段素材 ({}/{})", idx + 1, items.len()),
@@ -627,7 +670,7 @@ where
         options.output_path.display()
     ));
 
-    Ok(MergeReport {
+    Ok(MergeOutcome::Completed(MergeReport {
         item_count: items.len(),
         video_count,
         photo_count,
@@ -636,7 +679,7 @@ where
         color_report,
         output_path: options.output_path.clone(),
         has_spherical_metadata: spherical,
-    })
+    }))
 }
 
 fn run_ffmpeg(ffmpeg_bin: &Path, args: &[String]) -> Result<(), String> {

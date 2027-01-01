@@ -3,6 +3,8 @@
 本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
 
 ## v0.3.0（開發中）
+- 新增任務中途「⏸ 暫停／續傳」功能：`src/pipeline.rs` 新增 `run_batch_with_control` / `BatchOutcome`、`src/merge.rs` 新增 `run_timeline_merge_with_control` / `MergeOutcome`、`src/state.rs` 新增 `mark_pending`。暫停時保留已完成檔案並將剩餘未處理項目寫入 `state.json`，下次執行自動跳過已完成項目繼續轉檔。
+- 新增 `src/gui/updater.rs`：GUI 啟動時自動於背景檢查 GitHub Releases 最新正式版與預發佈測試版（零外部依賴）；若發現新正式版即顯示通知列與下載連結，並於頂部「🔄 更新」選單支援手動檢視／跳轉至預發佈測試版。
 - 新增 `src/process_util.rs` 統一封裝 `command_no_window`，將 `MediaSDKTest.exe`、`ffmpeg`、`ffprobe`、`where.exe`、`exiftool`、`python` 等所有外部子行程在 Windows 下全面補上 `CREATE_NO_WINDOW`，徹底消除使用過程中偶發閃出終端機黑框的問題。
 - `src/sdk.rs` 與 `doctor` 新增 MediaSDK 3.2.0 硬體加速能力解析（`-disable_cuda`、`-enable_soft_encode`、`-enable_soft_decode`、`-image_processing_accel`），執行拼接時明確傳入 `-image_processing_accel auto`（舊版 SDK 自動略過），並為 Windows 執行補上 `CREATE_NO_WINDOW`。
 - 新增 `src/merge_encoder.rs`：將 GPU 編碼器偵測升級為「實際初始化探測」（`probe_encoder_usable`），並自動搭配硬體解碼（`-hwaccel cuda` / `videotoolbox` / `qsv` / `d3d11va`）與編碼器速度／畫質調校參數（NVENC `-preset p4`、AMF `-quality speed`、QSV `-preset veryfast`、CPU `-threads 0`）；若硬體解碼在個別素材失敗，自動回退 CPU 解碼搭配 GPU 編碼重試。
