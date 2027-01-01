@@ -114,15 +114,22 @@ pub fn run() -> Result<(), String> {
                 None => "未驗證",
             };
             println!(
-                "📊 合併摘要：共 {} 項（{} 支影片、{} 張照片）、重新轉碼 {} 段｜編碼器：{}｜{}｜輸出：{}",
+                "📊 合併摘要：共 {} 項（{} 支影片、{} 張照片）、完整轉碼 {} 段、僅音軌統一 {} 段｜編碼器：{}｜{}｜輸出：{}",
                 report.item_count,
                 report.video_count,
                 report.photo_count,
                 report.transcoded_count,
+                report.audio_only_count,
                 report.encoder_used.label(),
                 spherical_label,
                 report.output_path.display(),
             );
+            if !report.skipped_missing.is_empty() {
+                println!(
+                    "⚠️ 合併時已自動略過 {} 個缺檔項目。",
+                    report.skipped_missing.len()
+                );
+            }
             if !report.color_report.all_consistent {
                 println!("⚠️ 色彩檢查提醒：偵測到 HDR/SDR 混剪，已自動套用色彩一致性處理。");
             }

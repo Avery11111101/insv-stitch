@@ -7,17 +7,21 @@
 //! - 可選將已轉檔的 360° 照片（`.jpg`）依拍攝時間插播至時間軸並自訂停留秒數。
 //! - 合併後驗證並透過 `google/spatial-media` 補寫 YouTube 360° 球面標籤。
 
-use crate::config::{target_format_for_source_with_preset, AppConfig, OutputFormat, StitchPreset};
+use crate::config::{AppConfig, OutputFormat, StitchPreset};
 use crate::encoding::decode_output;
-use crate::merge_encoder::{
-    detect_tonemap_support, detect_video_encoder_with_probe, encoder_tuning_args,
+use crate::ffmpeg_rules::{
+    build_concat_attempts, build_photo_clip_args, build_photo_clip_attempts,
+    build_video_transcode_args, build_video_transcode_attempts, classify_and_diagnose_ffmpeg_error,
+    decide_video_segment_action, normalize_target_dimensions, resolve_merge_item_path,
+    FfmpegAttempt, ResolvedItemPath, SegmentAction,
 };
+use crate::merge_encoder::{detect_tonemap_support, detect_video_encoder_with_probe};
 use crate::process_util::command_no_window;
 #[cfg(test)]
 use crate::merge_encoder::select_best_encoder;
 pub use crate::merge_encoder::EncoderKind;
 use crate::metadata::inject_video_spatial_media;
-use crate::pipeline::{build_final_output_path, ProgressUpdate};
+use crate::pipeline::{plan_unique_output_paths, ProgressUpdate};
 use crate::probe::{probe_source_media, resolve_tool_path, verify_output_media, SourceMediaInfo};
 use crate::scanner::parse_filename_timestamp;
 use crate::staging::{commit_output_file, new_job_id, JobTempDir};
@@ -98,6 +102,7 @@ pub struct TargetVideoSpec {
     pub codec_name: String,
     pub pix_fmt: String,
     pub tonemap_to_sdr: bool,
+    pub require_audio: bool,
 }
 
 /// 合併完成摘要。
@@ -107,6 +112,8 @@ pub struct MergeReport {
     pub video_count: usize,
     pub photo_count: usize,
     pub transcoded_count: usize,
+    pub audio_only_count: usize,
+    pub skipped_missing: Vec<PathBuf>,
     pub encoder_used: EncoderKind,
     pub color_report: ColorConsistencyReport,
     pub output_path: PathBuf,
@@ -116,7 +123,7 @@ pub struct MergeReport {
 /// 依據待拼接的來源清單，預先產生將輸出於 `output_dir` 的時間軸項目，並依拍攝時間自動排序。
 ///
 /// 支援將 `.insv` 對應為 `.mp4`，`.insp` 依預設 `image_type` 對應為 `.jpg` 或 `.png`；
-/// 同時也可直接接受已轉檔的 `.mp4` / `.jpg` / `.jpeg` / `.png`。
+/// 同時也可直接接受已轉檔的 `.mp4` / `.jpg` / `.jpeg` / `.png`，並與批次轉檔共用同名去重規則。
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub fn build_planned_timeline_entries(
     sources: &[PathBuf],
@@ -124,9 +131,10 @@ pub fn build_planned_timeline_entries(
     preset: &StitchPreset,
     include_photos: bool,
 ) -> Vec<CustomTimelineEntry> {
+    let unique_outputs = plan_unique_output_paths(output_dir, sources, preset);
     let mut entries = Vec::new();
-    for src in sources {
-        let fmt = target_format_for_source_with_preset(src, preset);
+    for (src, planned_path) in sources.iter().zip(unique_outputs.into_iter()) {
+        let fmt = crate::config::target_format_for_source_with_preset(src, preset);
         let kind = match fmt {
             OutputFormat::Mp4 => TimelineItemKind::Video,
             OutputFormat::Jpg | OutputFormat::Png => {
@@ -136,7 +144,6 @@ pub fn build_planned_timeline_entries(
                 TimelineItemKind::Photo
             }
         };
-        let planned_path = build_final_output_path(output_dir, src, &fmt);
         let timestamp = parse_filename_timestamp(src)
             .or_else(|| parse_filename_timestamp(&planned_path));
         entries.push(CustomTimelineEntry {
@@ -196,12 +203,14 @@ pub fn collect_timeline_items(dir: &Path, include_photos: bool) -> Result<Vec<Ti
     Ok(items)
 }
 
-/// 檢查時間軸影片的 HDR / SDR 色彩空間一致性。
+/// 檢查時間軸影片與照片的 HDR / SDR 色彩空間一致性。
 pub fn check_color_consistency(items: &[TimelineItem], force_sdr: bool) -> ColorConsistencyReport {
     let mut has_hdr = false;
     let mut has_sdr = false;
+    let mut has_photo = false;
     for item in items {
-        if item.kind != TimelineItemKind::Video {
+        if item.kind == TimelineItemKind::Photo {
+            has_photo = true;
             continue;
         }
         if let Some(ref info) = item.media_info {
@@ -213,10 +222,15 @@ pub fn check_color_consistency(items: &[TimelineItem], force_sdr: bool) -> Color
         }
     }
 
-    let mixed = has_hdr && has_sdr;
+    // 靜態 360° 照片屬於 SDR，若穿插在 HDR 影片中也屬於色彩空間混剪
+    let mixed_video = has_hdr && has_sdr;
+    let mixed_hdr_photo = has_hdr && has_photo;
+    let mixed = mixed_video || mixed_hdr_photo;
     let mut warnings = Vec::new();
-    if mixed {
+    if mixed_video {
         warnings.push("偵測到 HDR 與 SDR 影片混剪，直接合併將導致色彩異常，將自動統一轉為 SDR（BT.709）。".to_string());
+    } else if mixed_hdr_photo {
+        warnings.push("偵測到 HDR 影片與 SDR 360° 照片混剪，為避免接縫與亮度跳變，將自動統一轉為 SDR（BT.709）。".to_string());
     } else if force_sdr && has_hdr {
         warnings.push("已啟用強制 SDR 輸出，HDR 影片將統一轉換為 SDR（BT.709）。".to_string());
     }
@@ -224,23 +238,39 @@ pub fn check_color_consistency(items: &[TimelineItem], force_sdr: bool) -> Color
     ColorConsistencyReport {
         all_consistent: !mixed,
         has_hdr,
-        has_sdr,
+        has_sdr: has_sdr || has_photo,
         needs_tonemap_to_sdr: mixed || (force_sdr && has_hdr),
         warnings,
     }
 }
 
-/// 依時間軸所有影片決定統一的目標輸出規格（取最大 2:1 解析度與首支有效幀率）。
+/// 依時間軸所有素材決定統一的目標輸出規格（取最大 2:1 解析度、首支有效幀率、音軌需求與 10-bit 智慧保留）。
 pub fn determine_target_spec(items: &[TimelineItem], tonemap_to_sdr: bool) -> TargetVideoSpec {
     let mut max_w = 0u32;
     let mut max_h = 0u32;
+    let mut photo_max_w = 0u32;
+    let mut photo_max_h = 0u32;
     let mut fps = 30.0f64;
     let mut got_fps = false;
+    let mut any_video = false;
+    let mut all_videos_10bit = true;
+    let mut any_audio = false;
+    let mut any_photo = false;
 
     for item in items {
-        if item.kind != TimelineItemKind::Video {
+        if item.kind == TimelineItemKind::Photo {
+            any_photo = true;
+            if let Some(ref info) = item.media_info {
+                if let (Some(w), Some(h)) = (info.width, info.height) {
+                    if (w as u64) * (h as u64) > (photo_max_w as u64) * (photo_max_h as u64) {
+                        photo_max_w = w;
+                        photo_max_h = h;
+                    }
+                }
+            }
             continue;
         }
+        any_video = true;
         if let Some(ref info) = item.media_info {
             if let (Some(w), Some(h)) = (info.width, info.height) {
                 if (w as u64) * (h as u64) > (max_w as u64) * (max_h as u64) {
@@ -254,18 +284,42 @@ pub fn determine_target_spec(items: &[TimelineItem], tonemap_to_sdr: bool) -> Ta
                     got_fps = true;
                 }
             }
+            if !info.is_10bit() {
+                all_videos_10bit = false;
+            }
+            if info.has_audio {
+                any_audio = true;
+            }
+        } else {
+            all_videos_10bit = false;
         }
     }
 
     if max_w == 0 || max_h == 0 {
-        max_w = 5760;
-        max_h = 2880;
+        if photo_max_w > 0 && photo_max_h > 0 {
+            max_w = photo_max_w;
+            max_h = photo_max_h;
+        } else {
+            max_w = 5760;
+            max_h = 2880;
+        }
     }
 
-    let codec_name = if max_w > 4096 {
+    // 確保目標尺寸偶數且不超過通用 8K 硬體上限（8192）
+    let (norm_w, norm_h, _) = normalize_target_dimensions(max_w, max_h, 8192);
+    max_w = norm_w;
+    max_h = norm_h;
+
+    let preserve_10bit = any_video && all_videos_10bit && !tonemap_to_sdr && !any_photo;
+    let codec_name = if max_w > 4096 || preserve_10bit {
         "hevc".to_string()
     } else {
         "h264".to_string()
+    };
+    let pix_fmt = if preserve_10bit {
+        "yuv420p10le".to_string()
+    } else {
+        "yuv420p".to_string()
     };
 
     TargetVideoSpec {
@@ -273,35 +327,19 @@ pub fn determine_target_spec(items: &[TimelineItem], tonemap_to_sdr: bool) -> Ta
         height: max_h,
         fps,
         codec_name,
-        pix_fmt: "yuv420p".to_string(),
+        pix_fmt,
         tonemap_to_sdr,
+        require_audio: any_audio || any_photo,
     }
 }
 
-/// 判斷單支影片是否需要重新轉碼以符合統一規格。
+/// 判斷單支影片是否需要重新轉碼以符合統一規格（任一視訊或音軌規則不相容即回傳 `true`）。
+#[allow(dead_code)]
 pub fn needs_transcode(info: &SourceMediaInfo, spec: &TargetVideoSpec) -> bool {
-    if spec.tonemap_to_sdr && info.is_hdr() {
-        return true;
-    }
-    let size_match = info.width == Some(spec.width) && info.height == Some(spec.height);
-    let codec_match = info
-        .codec_name
-        .as_deref()
-        .map(|c| c.eq_ignore_ascii_case(&spec.codec_name))
-        .unwrap_or(false);
-    let fps_match = info
-        .fps
-        .map(|f| (f - spec.fps).abs() < 0.15)
-        .unwrap_or(true);
-    let pix_match = info
-        .pix_fmt
-        .as_deref()
-        .map(|p| {
-            let lower = p.to_ascii_lowercase();
-            lower == spec.pix_fmt || (spec.pix_fmt == "yuv420p" && lower == "yuvj420p")
-        })
-        .unwrap_or(false);
-    !(size_match && codec_match && fps_match && pix_match)
+    !matches!(
+        decide_video_segment_action(info, spec),
+        SegmentAction::StreamCopy
+    )
 }
 
 /// 依據自訂編輯清單過濾剔除項目並保留使用者指定順序與照片停留秒數。
@@ -319,7 +357,8 @@ pub fn apply_custom_timeline(entries: &[CustomTimelineEntry]) -> Vec<TimelineIte
         .collect()
 }
 
-/// 組裝 FFmpeg 影片統一轉碼參數（支援可選硬體解碼、`zscale`/`tonemap` HDR→SDR 與最佳化參數）。
+/// 組裝 FFmpeg 影片統一轉碼參數（委派至 `ffmpeg_rules` 規則引擎）。
+#[allow(dead_code)]
 pub fn build_ffmpeg_transcode_args(
     input: &Path,
     output: &Path,
@@ -328,61 +367,20 @@ pub fn build_ffmpeg_transcode_args(
     hwaccel: Option<&str>,
     use_tonemap_filter: bool,
 ) -> Vec<String> {
-    let mut vf = format!(
-        "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,fps={:.3}",
-        spec.width, spec.height, spec.width, spec.height, spec.fps
-    );
-    if spec.tonemap_to_sdr {
-        if use_tonemap_filter {
-            vf.push_str(",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p");
-        } else {
-            vf.push_str(",format=yuv420p");
-        }
-    } else {
-        vf.push_str(&format!(",format={}", spec.pix_fmt));
-    }
-
-    let mut args = vec!["-y".to_string()];
-    if let Some(accel) = hwaccel {
-        args.push("-hwaccel".to_string());
-        args.push(accel.to_string());
-    }
-    args.extend([
-        "-i".to_string(),
-        input.to_string_lossy().into_owned(),
-        "-vf".to_string(),
-        vf,
-        "-c:v".to_string(),
-        encoder.ffmpeg_name().to_string(),
-    ]);
-    args.extend(encoder_tuning_args(encoder));
-
-    if spec.tonemap_to_sdr {
-        args.extend([
-            "-colorspace".to_string(),
-            "bt709".to_string(),
-            "-color_primaries".to_string(),
-            "bt709".to_string(),
-            "-color_trc".to_string(),
-            "bt709".to_string(),
-        ]);
-    }
-
-    args.extend([
-        "-c:a".to_string(),
-        "aac".to_string(),
-        "-ar".to_string(),
-        "48000".to_string(),
-        "-ac".to_string(),
-        "2".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        output.to_string_lossy().into_owned(),
-    ]);
-    args
+    build_video_transcode_args(
+        input,
+        output,
+        spec,
+        encoder,
+        hwaccel,
+        use_tonemap_filter,
+        false,
+        false,
+    )
 }
 
-/// 組裝 FFmpeg 將 360° 照片轉成固定秒數靜態影片片段的參數（含靜音立體聲音軌）。
+/// 組裝 FFmpeg 將 360° 照片轉成固定秒數靜態影片片段的參數（委派至 `ffmpeg_rules` 規則引擎）。
+#[allow(dead_code)]
 pub fn build_ffmpeg_photo_to_clip_args(
     photo_path: &Path,
     output: &Path,
@@ -390,44 +388,7 @@ pub fn build_ffmpeg_photo_to_clip_args(
     spec: &TargetVideoSpec,
     encoder: EncoderKind,
 ) -> Vec<String> {
-    let dur = duration_secs.max(0.5);
-    let vf = format!(
-        "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,fps={:.3},format={}",
-        spec.width, spec.height, spec.width, spec.height, spec.fps, spec.pix_fmt
-    );
-    let mut args = vec![
-        "-y".to_string(),
-        "-loop".to_string(),
-        "1".to_string(),
-        "-t".to_string(),
-        format!("{dur:.2}"),
-        "-i".to_string(),
-        photo_path.to_string_lossy().into_owned(),
-        "-f".to_string(),
-        "lavfi".to_string(),
-        "-t".to_string(),
-        format!("{dur:.2}"),
-        "-i".to_string(),
-        "anullsrc=channel_layout=stereo:sample_rate=48000".to_string(),
-        "-vf".to_string(),
-        vf,
-        "-c:v".to_string(),
-        encoder.ffmpeg_name().to_string(),
-    ];
-    args.extend(encoder_tuning_args(encoder));
-    args.extend([
-        "-c:a".to_string(),
-        "aac".to_string(),
-        "-ar".to_string(),
-        "48000".to_string(),
-        "-ac".to_string(),
-        "2".to_string(),
-        "-shortest".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        output.to_string_lossy().into_owned(),
-    ]);
-    args
+    build_photo_clip_args(photo_path, output, duration_secs, spec, encoder, false)
 }
 
 /// 產生 FFmpeg concat demuxer 清單內容（跳脫單引號以相容特殊檔名）。
@@ -490,16 +451,63 @@ where
         total: 0,
         fraction: 0.0,
     });
-    let mut items = if let Some(ref custom) = options.custom_items {
+    let raw_items = if let Some(ref custom) = options.custom_items {
         apply_custom_timeline(custom)
     } else {
         collect_timeline_items(&options.input_dir, options.include_photos)?
     };
-    if items.is_empty() {
+    if raw_items.is_empty() {
         return Err(format!(
             "沒有可合併的 .mp4{} 素材：{}",
             if options.include_photos { " / .jpg / .jpeg / .png" } else { "" },
             options.input_dir.display()
+        ));
+    }
+
+    // 合併前預檢：檢查檔案是否存在／非空，照片缺檔時自動嘗試同目錄替代副檔名（.jpg/.jpeg/.png），
+    // 若仍缺檔則安全略過並彙整警告，避免單一缺檔炸毀整批合併。
+    let mut items = Vec::with_capacity(raw_items.len());
+    let mut skipped_missing: Vec<PathBuf> = Vec::new();
+    for mut item in raw_items {
+        if options.dry_run {
+            items.push(item);
+            continue;
+        }
+        match resolve_merge_item_path(&item.path, &item.kind) {
+            ResolvedItemPath::Found(p) => {
+                item.path = p;
+                items.push(item);
+            }
+            ResolvedItemPath::Substituted {
+                original,
+                actual,
+                reason,
+            } => {
+                log(&format!(
+                    "ℹ️ 自動對接替代檔：{} → {}（{reason}）",
+                    original.display(),
+                    actual.display()
+                ));
+                item.path = actual;
+                items.push(item);
+            }
+            ResolvedItemPath::Missing { path, reason } => {
+                log(&format!("⚠️ 略過缺檔項目：{}（{reason}）", path.display()));
+                skipped_missing.push(path);
+            }
+        }
+    }
+    if items.is_empty() {
+        return Err(format!(
+            "所有時間軸項目皆不存在或為空檔（共略過 {} 項），無法進行合併。",
+            skipped_missing.len()
+        ));
+    }
+    if !skipped_missing.is_empty() {
+        log(&format!(
+            "⚠️ 共偵測到 {} 個缺檔項目已略過，將繼續合併其餘 {} 個有效素材。",
+            skipped_missing.len(),
+            items.len()
         ));
     }
 
@@ -508,23 +516,21 @@ where
         .filter(|i| i.kind == TimelineItemKind::Video)
         .count();
     let photo_count = items.len() - video_count;
-    let total_steps = items.len() + 2; // 每個素材處理 + 無損拼接 + 驗證/補寫標籤
+    let total_steps = items.len() + 2; // 每個素材處理 + 拼接 + 驗證/補寫標籤
 
-    // 探測每支影片的解析度、幀率、編碼與 HDR/SDR 資訊
+    // 探測每筆素材（影片與照片）的解析度、幀率、編碼、音軌與 HDR/SDR 資訊
     let item_count = items.len();
     for (idx, item) in items.iter_mut().enumerate() {
-        if item.kind == TimelineItemKind::Video {
-            let name = item.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            on_progress(ProgressUpdate {
-                stage: format!("分析素材規格 ({}/{item_count})", idx + 1),
-                current_item: name,
-                completed: 0,
-                total: total_steps,
-                fraction: 0.05 * ((idx + 1) as f32 / item_count as f32),
-            });
-            if let Ok(info) = probe_source_media(&config.ffprobe_path, &item.path) {
-                item.media_info = Some(info);
-            }
+        let name = item.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        on_progress(ProgressUpdate {
+            stage: format!("分析素材規格 ({}/{item_count})", idx + 1),
+            current_item: name,
+            completed: 0,
+            total: total_steps,
+            fraction: 0.05 * ((idx + 1) as f32 / item_count as f32),
+        });
+        if let Ok(info) = probe_source_media(&config.ffprobe_path, &item.path) {
+            item.media_info = Some(info);
         }
     }
 
@@ -533,11 +539,18 @@ where
         log(&format!("⚠️ {w}"));
     }
 
-    let spec = determine_target_spec(&items, color_report.needs_tonemap_to_sdr);
+    let mut spec = determine_target_spec(&items, color_report.needs_tonemap_to_sdr);
     let prefer_hevc = spec.codec_name == "hevc";
     let selection = detect_video_encoder_with_probe(&config.ffmpeg_path, prefer_hevc, options.prefer_gpu);
     let encoder = selection.kind;
     let hwaccel = selection.hwaccel;
+    let (safe_w, safe_h, dim_note) =
+        normalize_target_dimensions(spec.width, spec.height, encoder.max_safe_dimension());
+    if let Some(note) = dim_note {
+        log(&format!("📐 解析度規則調整：{note}"));
+        spec.width = safe_w;
+        spec.height = safe_h;
+    }
     let ffmpeg = resolve_tool_path(&config.ffmpeg_path);
     let use_tonemap_filter = if spec.tonemap_to_sdr {
         let supported = detect_tonemap_support(&ffmpeg);
@@ -551,17 +564,19 @@ where
         false
     };
     log(&format!(
-        "🎯 目標規格：{}x{} @ {:.2}fps（{} / {}）｜編碼器：{}｜{}",
+        "🎯 目標規格：{}x{} @ {:.2}fps（{} / {} / 音軌：{}）｜編碼器：{}｜{}",
         spec.width,
         spec.height,
         spec.fps,
         spec.codec_name,
         spec.pix_fmt,
+        if spec.require_audio { "AAC 48kHz 立體聲" } else { "無音軌" },
         encoder.label(),
         selection.reason
     ));
 
     let mut to_transcode = 0usize;
+    let mut planned_audio_only = 0usize;
     for item in &items {
         let mark = match item.kind {
             TimelineItemKind::Photo => {
@@ -571,19 +586,20 @@ where
                     .unwrap_or(options.photo_duration_secs);
                 format!("照片插播 {dur:.1}s")
             }
-            TimelineItemKind::Video => {
-                let need = item
-                    .media_info
-                    .as_ref()
-                    .map(|i| needs_transcode(i, &spec))
-                    .unwrap_or(false);
-                if need {
-                    to_transcode += 1;
-                    "需統一轉碼".to_string()
-                } else {
-                    "規格一致（免重編）".to_string()
-                }
-            }
+            TimelineItemKind::Video => match item.media_info.as_ref() {
+                Some(info) => match decide_video_segment_action(info, &spec) {
+                    SegmentAction::StreamCopy => "規格一致（免重編）".to_string(),
+                    SegmentAction::AudioOnlyTranscode { reason, .. } => {
+                        planned_audio_only += 1;
+                        format!("視訊無損＋統一音軌（{reason}）")
+                    }
+                    SegmentAction::FullTranscode { reason, .. } => {
+                        to_transcode += 1;
+                        format!("需統一轉碼（{reason}）")
+                    }
+                },
+                None => "無法探測規格（嘗試安全轉碼）".to_string(),
+            },
         };
         let ts = item.timestamp.as_deref().unwrap_or("無時間戳");
         log(&format!(
@@ -596,7 +612,7 @@ where
 
     if options.dry_run {
         log(&format!(
-            "[dry-run] 預計合併 {video_count} 支影片、{photo_count} 張照片 → {}",
+            "[dry-run] 預計合併 {video_count} 支影片、{photo_count} 張照片（完整轉碼 {to_transcode}、僅音軌統一 {planned_audio_only}）→ {}",
             options.output_path.display()
         ));
         return Ok(MergeOutcome::Completed(MergeReport {
@@ -604,6 +620,8 @@ where
             video_count,
             photo_count,
             transcoded_count: to_transcode,
+            audio_only_count: planned_audio_only,
+            skipped_missing,
             encoder_used: encoder,
             color_report,
             output_path: options.output_path.clone(),
@@ -614,6 +632,7 @@ where
     let job_dir = JobTempDir::create(&config.temp_root_dir, &format!("merge_{}", new_job_id(0)))?;
     let mut segment_paths = Vec::with_capacity(items.len());
     let mut transcoded_count = 0usize;
+    let mut audio_only_count = 0usize;
 
     for (idx, item) in items.iter().enumerate() {
         if pause_flag
@@ -645,61 +664,79 @@ where
                 let dur = item
                     .photo_duration_override
                     .unwrap_or(options.photo_duration_secs);
-                log(&format!("🖼️ [{}/{}] 照片轉為影片片段（{dur:.1}s）：{}", idx + 1, items.len(), item.path.display()));
-                let args = build_ffmpeg_photo_to_clip_args(
-                    &item.path,
-                    &seg,
-                    dur,
-                    &spec,
-                    encoder,
-                );
-                run_ffmpeg_streaming(&ffmpeg, &args, |line| {
-                    log(&format!("   [FFmpeg] {line}"));
-                })?;
+                log(&format!(
+                    "🖼️ [{}/{}] 照片轉為影片片段（{dur:.1}s）：{}",
+                    idx + 1,
+                    items.len(),
+                    item.path.display()
+                ));
+                let attempts = build_photo_clip_attempts(&item.path, &seg, dur, &spec, encoder);
+                run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log)?;
                 segment_paths.push(seg);
                 transcoded_count += 1;
             }
             TimelineItemKind::Video => {
-                let need = item
-                    .media_info
-                    .as_ref()
-                    .map(|i| needs_transcode(i, &spec))
-                    .unwrap_or(false);
-                if need {
-                    let seg = job_dir.path().join(format!("seg_{idx:04}.mp4"));
-                    log(&format!("🔄 [{}/{}] 統一轉碼：{}", idx + 1, items.len(), item.path.display()));
-                    let args = build_ffmpeg_transcode_args(
-                        &item.path,
-                        &seg,
-                        &spec,
-                        encoder,
-                        hwaccel,
-                        use_tonemap_filter,
-                    );
-                    if let Err(err) = run_ffmpeg_streaming(&ffmpeg, &args, |line| {
-                        log(&format!("   [FFmpeg] {line}"));
-                    }) {
-                        if hwaccel.is_some() {
-                            log(&format!("⚠️ 硬體解碼失敗，自動改以 CPU 解碼 + {} 重試：{err}", encoder.ffmpeg_name()));
-                            let retry_args = build_ffmpeg_transcode_args(
-                                &item.path,
-                                &seg,
-                                &spec,
-                                encoder,
-                                None,
-                                use_tonemap_filter,
-                            );
-                            run_ffmpeg_streaming(&ffmpeg, &retry_args, |line| {
-                                log(&format!("   [FFmpeg] {line}"));
-                            })?;
-                        } else {
-                            return Err(err);
-                        }
+                let action = match item.media_info.as_ref() {
+                    Some(info) => decide_video_segment_action(info, &spec),
+                    None => SegmentAction::FullTranscode {
+                        inject_silence: spec.require_audio,
+                        reason: "無法讀取來源規格".to_string(),
+                    },
+                };
+                match action {
+                    SegmentAction::StreamCopy => {
+                        segment_paths.push(item.path.clone());
                     }
-                    segment_paths.push(seg);
-                    transcoded_count += 1;
-                } else {
-                    segment_paths.push(item.path.clone());
+                    SegmentAction::AudioOnlyTranscode {
+                        inject_silence,
+                        reason,
+                    } => {
+                        let seg = job_dir.path().join(format!("seg_{idx:04}.mp4"));
+                        log(&format!(
+                            "🔊 [{}/{}] 視訊無損＋統一音軌（{reason}）：{}",
+                            idx + 1,
+                            items.len(),
+                            item.path.display()
+                        ));
+                        let attempts = build_video_transcode_attempts(
+                            &item.path,
+                            &seg,
+                            &spec,
+                            encoder,
+                            hwaccel,
+                            use_tonemap_filter,
+                            inject_silence,
+                            true,
+                        );
+                        run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log)?;
+                        segment_paths.push(seg);
+                        audio_only_count += 1;
+                    }
+                    SegmentAction::FullTranscode {
+                        inject_silence,
+                        reason,
+                    } => {
+                        let seg = job_dir.path().join(format!("seg_{idx:04}.mp4"));
+                        log(&format!(
+                            "🔄 [{}/{}] 統一轉碼（{reason}）：{}",
+                            idx + 1,
+                            items.len(),
+                            item.path.display()
+                        ));
+                        let attempts = build_video_transcode_attempts(
+                            &item.path,
+                            &seg,
+                            &spec,
+                            encoder,
+                            hwaccel,
+                            use_tonemap_filter,
+                            inject_silence,
+                            false,
+                        );
+                        run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log)?;
+                        segment_paths.push(seg);
+                        transcoded_count += 1;
+                    }
                 }
             }
         }
@@ -730,24 +767,9 @@ where
         total: total_steps,
         fraction: 0.85,
     });
-    log("🎬 正在執行無損時間軸拼接（純磁碟複製，不佔用 GPU 屬正常現象）...");
-    let concat_args = vec![
-        "-y".to_string(),
-        "-f".to_string(),
-        "concat".to_string(),
-        "-safe".to_string(),
-        "0".to_string(),
-        "-i".to_string(),
-        concat_list.to_string_lossy().into_owned(),
-        "-c".to_string(),
-        "copy".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        staged_merged.to_string_lossy().into_owned(),
-    ];
-    run_ffmpeg_streaming(&ffmpeg, &concat_args, |line| {
-        log(&format!("   [FFmpeg] {line}"));
-    })?;
+    log("🎬 正在執行時間軸拼接（優先無損 -c copy，若遇時間戳或串流差異將自動切換救援規則）...");
+    let concat_attempts = build_concat_attempts(&concat_list, &staged_merged, &spec, encoder);
+    run_ffmpeg_attempts(&ffmpeg, &concat_attempts, &mut log)?;
 
     on_progress(ProgressUpdate {
         stage: "驗證與補寫 360° 球面標籤".to_string(),
@@ -800,6 +822,8 @@ where
         video_count,
         photo_count,
         transcoded_count,
+        audio_only_count,
+        skipped_missing,
         encoder_used: encoder,
         color_report,
         output_path: options.output_path.clone(),
@@ -807,17 +831,61 @@ where
     }))
 }
 
+/// 依序嘗試 FFmpeg 多層容錯策略，遇可救援錯誤時自動降級，遇不可重試 I/O 錯誤則立即中止並提供中文診斷。
+fn run_ffmpeg_attempts<FLog: FnMut(&str)>(
+    ffmpeg_bin: &Path,
+    attempts: &[FfmpegAttempt],
+    log: &mut FLog,
+) -> Result<(), String> {
+    let mut last_err = String::new();
+    for (idx, attempt) in attempts.iter().enumerate() {
+        if idx > 0 {
+            log(&format!(
+                "🔁 切換第 {}/{} 層 FFmpeg 容錯規則：{}",
+                idx + 1,
+                attempts.len(),
+                attempt.label
+            ));
+        }
+        match run_ffmpeg_streaming(ffmpeg_bin, &attempt.args, |line| {
+            log(&format!("   [FFmpeg] {line}"));
+        }) {
+            Ok(()) => return Ok(()),
+            Err(raw_lines) => {
+                let diag = classify_and_diagnose_ffmpeg_error(&raw_lines);
+                let detail = if diag.key_lines.is_empty() {
+                    raw_lines.join("\n")
+                } else {
+                    diag.key_lines.join("\n")
+                };
+                last_err = format!(
+                    "FFmpeg 執行失敗（策略：{}）｜診斷：{}\n{detail}",
+                    attempt.label, diag.chinese_hint
+                );
+                if !diag.kind.is_retryable() || idx + 1 >= attempts.len() {
+                    return Err(last_err);
+                }
+                log(&format!(
+                    "⚠️ 策略「{}」失敗（{}），準備自動調整參數重試...",
+                    attempt.label, diag.chinese_hint
+                ));
+            }
+        }
+    }
+    Err(last_err)
+}
+
 fn run_ffmpeg_streaming<FLog: FnMut(&str)>(
     ffmpeg_bin: &Path,
     args: &[String],
     mut on_line: FLog,
-) -> Result<(), String> {
+) -> Result<(), Vec<String>> {
     let mut child = command_no_window(ffmpeg_bin)
         .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("啟動 ffmpeg 失敗：{e}"))?;
+        .map_err(|e| vec![format!("啟動 ffmpeg 失敗：{e}")])?;
 
     let mut last_lines: Vec<String> = Vec::new();
     if let Some(stderr) = child.stderr.take() {
@@ -838,7 +906,7 @@ fn run_ffmpeg_streaming<FLog: FnMut(&str)>(
             {
                 on_line(seg);
                 last_lines.push(seg.to_string());
-                if last_lines.len() > 20 {
+                if last_lines.len() > 30 {
                     last_lines.remove(0);
                 }
             }
@@ -847,13 +915,12 @@ fn run_ffmpeg_streaming<FLog: FnMut(&str)>(
 
     let status = child
         .wait()
-        .map_err(|e| format!("等待 ffmpeg 結束失敗：{e}"))?;
+        .map_err(|e| vec![format!("等待 ffmpeg 結束失敗：{e}")])?;
     if !status.success() {
-        return Err(format!(
-            "ffmpeg 執行失敗（code={:?}）：{}",
-            status.code(),
-            last_lines.join("\n")
-        ));
+        if last_lines.is_empty() {
+            last_lines.push(format!("ffmpeg 結束碼異常：code={:?}", status.code()));
+        }
+        return Err(last_lines);
     }
     Ok(())
 }
@@ -991,6 +1058,7 @@ mod tests {
             codec_name: "hevc".to_string(),
             pix_fmt: "yuv420p".to_string(),
             tonemap_to_sdr: true,
+            require_audio: true,
         };
         let with_tm = build_ffmpeg_transcode_args(
             Path::new("in.mp4"),
@@ -1133,5 +1201,55 @@ mod tests {
             "階段 2/2 時間軸合併",
         );
         assert!((p2.fraction - 0.85).abs() < 1e-5);
+    }
+
+    #[test]
+    fn preserves_10bit_for_pure_10bit_videos_and_triggers_tonemap_for_hdr_plus_photo() {
+        let tenbit_sdr = SourceMediaInfo {
+            width: Some(5760),
+            height: Some(2880),
+            codec_name: Some("hevc".to_string()),
+            fps: Some(30.0),
+            pix_fmt: Some("yuv420p10le".to_string()),
+            has_audio: true,
+            audio_codec: Some("aac".to_string()),
+            audio_sample_rate: Some(48_000),
+            audio_channels: Some(2),
+            ..Default::default()
+        };
+        let pure_10bit = vec![TimelineItem {
+            path: PathBuf::from("a.mp4"),
+            kind: TimelineItemKind::Video,
+            timestamp: None,
+            media_info: Some(tenbit_sdr.clone()),
+            photo_duration_override: None,
+        }];
+        let spec = determine_target_spec(&pure_10bit, false);
+        assert_eq!(spec.pix_fmt, "yuv420p10le");
+        assert!(!needs_transcode(&tenbit_sdr, &spec));
+
+        let hdr_video = SourceMediaInfo {
+            color_transfer: Some("arib-std-b67".to_string()),
+            ..tenbit_sdr
+        };
+        let hdr_with_photo = vec![
+            TimelineItem {
+                path: PathBuf::from("hdr.mp4"),
+                kind: TimelineItemKind::Video,
+                timestamp: None,
+                media_info: Some(hdr_video),
+                photo_duration_override: None,
+            },
+            TimelineItem {
+                path: PathBuf::from("pic.jpg"),
+                kind: TimelineItemKind::Photo,
+                timestamp: None,
+                media_info: None,
+                photo_duration_override: None,
+            },
+        ];
+        let color = check_color_consistency(&hdr_with_photo, false);
+        assert!(!color.all_consistent);
+        assert!(color.needs_tonemap_to_sdr);
     }
 }

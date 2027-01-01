@@ -4,7 +4,7 @@ use crate::encoding::decode_output;
 use crate::process_util::command_no_window;
 use std::path::{Path, PathBuf};
 
-/// 來源素材之規格探測結果（用於自動對齊原畫質輸出與 HDR / 10-bit 判斷）。
+/// 來源素材之規格探測結果（用於自動對齊原畫質輸出與 HDR / 10-bit / 音軌判斷）。
 #[derive(Debug, Clone, Default)]
 pub struct SourceMediaInfo {
     pub width: Option<u32>,
@@ -14,9 +14,17 @@ pub struct SourceMediaInfo {
     pub creation_time: Option<String>,
     pub codec_name: Option<String>,
     pub fps: Option<f64>,
+    pub avg_fps: Option<f64>,
     pub pix_fmt: Option<String>,
     pub color_space: Option<String>,
     pub color_transfer: Option<String>,
+    pub color_primaries: Option<String>,
+    pub color_range: Option<String>,
+    pub sample_aspect_ratio: Option<String>,
+    pub has_audio: bool,
+    pub audio_codec: Option<String>,
+    pub audio_sample_rate: Option<u32>,
+    pub audio_channels: Option<u32>,
 }
 
 impl SourceMediaInfo {
@@ -39,6 +47,38 @@ impl SourceMediaInfo {
                 let lower = t.to_ascii_lowercase();
                 lower.contains("arib-std-b67") || lower.contains("smpte2084")
             })
+            .unwrap_or(false)
+    }
+
+    /// 判斷是否為可變幀率（VFR：`r_frame_rate` 與 `avg_frame_rate` 差異顯著）。
+    pub fn is_vfr(&self) -> bool {
+        match (self.fps, self.avg_fps) {
+            (Some(r), Some(a)) if r > 0.0 && a > 0.0 => (r - a).abs() > 0.5,
+            _ => false,
+        }
+    }
+
+    /// 判斷是否具有非 1:1 的像素長寬比（SAR），若不一致容易造成 concat 畫面變形。
+    pub fn has_non_square_sar(&self) -> bool {
+        match self.sample_aspect_ratio.as_deref() {
+            None | Some("") | Some("1:1") | Some("0:1") | Some("N/A") => false,
+            _ => true,
+        }
+    }
+
+    /// 判斷是否為 BT.2020 廣色域原色。
+    pub fn is_bt2020_primaries(&self) -> bool {
+        self.color_primaries
+            .as_deref()
+            .map(|p| p.to_ascii_lowercase().contains("bt2020"))
+            .unwrap_or(false)
+    }
+
+    /// 判斷是否為 Full Range (`pc`) 色彩範圍。
+    pub fn is_full_range(&self) -> bool {
+        self.color_range
+            .as_deref()
+            .map(|r| r.eq_ignore_ascii_case("pc") || r.eq_ignore_ascii_case("jpeg"))
             .unwrap_or(false)
     }
 
@@ -118,12 +158,21 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
     let mut height = None;
     let mut codec_name = None;
     let mut fps = None;
+    let mut avg_fps = None;
     let mut pix_fmt = None;
     let mut color_space = None;
     let mut color_transfer = None;
+    let mut color_primaries = None;
+    let mut color_range = None;
+    let mut sample_aspect_ratio = None;
+    let mut has_audio = false;
+    let mut audio_codec = None;
+    let mut audio_sample_rate = None;
+    let mut audio_channels = None;
     if let Some(streams) = val.get("streams").and_then(|s| s.as_array()) {
         for st in streams {
-            if st.get("codec_type").and_then(|c| c.as_str()) == Some("video") {
+            let kind = st.get("codec_type").and_then(|c| c.as_str());
+            if kind == Some("video") && width.is_none() {
                 width = st.get("width").and_then(|w| w.as_u64()).map(|n| n as u32);
                 height = st.get("height").and_then(|h| h.as_u64()).map(|n| n as u32);
                 codec_name = st.get("codec_name").and_then(|v| v.as_str()).map(String::from);
@@ -131,12 +180,30 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
                     .get("r_frame_rate")
                     .and_then(|v| v.as_str())
                     .and_then(parse_r_frame_rate);
+                avg_fps = st
+                    .get("avg_frame_rate")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_r_frame_rate);
                 pix_fmt = st.get("pix_fmt").and_then(|v| v.as_str()).map(String::from);
                 color_space = st.get("color_space").and_then(|v| v.as_str()).map(String::from);
                 color_transfer = st.get("color_transfer").and_then(|v| v.as_str()).map(String::from);
-                if width.is_some() && height.is_some() {
-                    break;
-                }
+                color_primaries = st.get("color_primaries").and_then(|v| v.as_str()).map(String::from);
+                color_range = st.get("color_range").and_then(|v| v.as_str()).map(String::from);
+                sample_aspect_ratio = st
+                    .get("sample_aspect_ratio")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+            } else if kind == Some("audio") && !has_audio {
+                has_audio = true;
+                audio_codec = st.get("codec_name").and_then(|v| v.as_str()).map(String::from);
+                audio_sample_rate = st
+                    .get("sample_rate")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<u32>().ok());
+                audio_channels = st
+                    .get("channels")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as u32);
             }
         }
     }
@@ -167,9 +234,17 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
         creation_time,
         codec_name,
         fps,
+        avg_fps,
         pix_fmt,
         color_space,
         color_transfer,
+        color_primaries,
+        color_range,
+        sample_aspect_ratio,
+        has_audio,
+        audio_codec,
+        audio_sample_rate,
+        audio_channels,
     })
 }
 

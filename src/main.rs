@@ -8,6 +8,7 @@ use std::process::ExitCode;
 mod cli;
 mod config;
 mod encoding;
+mod ffmpeg_rules;
 #[cfg(feature = "gui")]
 mod gui;
 mod merge;

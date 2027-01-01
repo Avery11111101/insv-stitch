@@ -45,6 +45,49 @@ impl EncoderKind {
         !matches!(self, EncoderKind::Libx265 | EncoderKind::Libx264)
     }
 
+    /// 取得對應編碼格式（HEVC / H.264）的 CPU 保底軟體編碼器。
+    pub fn cpu_fallback(self) -> EncoderKind {
+        match self {
+            EncoderKind::NvencHevc
+            | EncoderKind::AmfHevc
+            | EncoderKind::QsvHevc
+            | EncoderKind::VideoToolboxHevc
+            | EncoderKind::Libx265 => EncoderKind::Libx265,
+            EncoderKind::NvencH264
+            | EncoderKind::AmfH264
+            | EncoderKind::QsvH264
+            | EncoderKind::VideoToolboxH264
+            | EncoderKind::Libx264 => EncoderKind::Libx264,
+        }
+    }
+
+    /// 是否支援 10-bit 像素格式輸出（HEVC 家族普遍支援，H.264 硬體編碼多數僅限 8-bit）。
+    pub fn supports_10bit_output(self) -> bool {
+        matches!(
+            self,
+            EncoderKind::NvencHevc
+                | EncoderKind::AmfHevc
+                | EncoderKind::QsvHevc
+                | EncoderKind::VideoToolboxHevc
+                | EncoderKind::Libx265
+        )
+    }
+
+    /// 該編碼器對單邊解析度的安全上限（避免超過硬體上限直接初始化失敗）。
+    pub fn max_safe_dimension(self) -> u32 {
+        match self {
+            EncoderKind::NvencH264
+            | EncoderKind::AmfH264
+            | EncoderKind::QsvH264
+            | EncoderKind::VideoToolboxH264 => 4096,
+            EncoderKind::NvencHevc
+            | EncoderKind::AmfHevc
+            | EncoderKind::QsvHevc
+            | EncoderKind::VideoToolboxHevc => 8192,
+            EncoderKind::Libx265 | EncoderKind::Libx264 => 8192,
+        }
+    }
+
     pub fn label(self) -> String {
         let mode = if self.is_gpu() { "GPU 硬體加速" } else { "CPU 回退" };
         format!("{}（{mode}）", self.ffmpeg_name())
@@ -132,6 +175,22 @@ pub fn encoder_tuning_args(encoder: EncoderKind) -> Vec<String> {
             "-preset", "veryfast",
             "-global_quality", "20",
         ]),
+        EncoderKind::VideoToolboxHevc | EncoderKind::VideoToolboxH264 => s(&["-q:v", "65"]),
+        EncoderKind::Libx265 | EncoderKind::Libx264 => s(&[
+            "-preset", "fast",
+            "-crf", "20",
+            "-threads", "0",
+        ]),
+    }
+}
+
+/// 回傳各編碼器的最精簡高相容性參數（用於進階參數在特定驅動／素材失敗時的回退重試）。
+pub fn encoder_safe_compat_args(encoder: EncoderKind) -> Vec<String> {
+    let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect();
+    match encoder {
+        EncoderKind::NvencHevc | EncoderKind::NvencH264 => s(&["-preset", "p4", "-cq", "22"]),
+        EncoderKind::AmfHevc | EncoderKind::AmfH264 => s(&["-quality", "balanced"]),
+        EncoderKind::QsvHevc | EncoderKind::QsvH264 => s(&["-preset", "medium"]),
         EncoderKind::VideoToolboxHevc | EncoderKind::VideoToolboxH264 => s(&["-q:v", "65"]),
         EncoderKind::Libx265 | EncoderKind::Libx264 => s(&[
             "-preset", "fast",

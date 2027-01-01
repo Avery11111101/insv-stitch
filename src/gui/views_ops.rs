@@ -295,11 +295,24 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                                 BatchOutcome::Paused { completed, remaining } => Ok(format!(
                                     "已暫停轉檔：已完成 {completed} 筆（已保留），剩餘 {remaining} 筆待續傳"
                                 )),
-                                BatchOutcome::Completed => Ok(if dry_run {
-                                    format!("已完成 {} 筆素材的模擬預覽", files.len())
-                                } else {
-                                    format!("已完成 {} 筆素材的批次轉檔", files.len())
-                                }),
+                                BatchOutcome::Completed(summary) => {
+                                    if dry_run {
+                                        Ok(format!("已完成 {} 筆素材的模擬預覽", summary.total))
+                                    } else if summary.failed.is_empty() {
+                                        Ok(format!(
+                                            "批次轉檔完成：總計 {}（新完成 {}、沿用已完成 {}）",
+                                            summary.total, summary.succeeded, summary.skipped
+                                        ))
+                                    } else {
+                                        Ok(format!(
+                                            "批次轉檔結束：總計 {}（新完成 {}、沿用 {}、失敗 {}，詳見處理紀錄）",
+                                            summary.total,
+                                            summary.succeeded,
+                                            summary.skipped,
+                                            summary.failed.len()
+                                        ))
+                                    }
+                                }
                             }
                         },
                     );
@@ -529,13 +542,22 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         MergeOutcome::Paused { completed, remaining } => Ok(format!(
                             "時間軸合併已暫停：已完成分段 {completed} 段，剩餘 {remaining} 個項目尚未處理"
                         )),
-                        MergeOutcome::Completed(report) => Ok(format!(
-                            "時間軸合併結束：{} 支影片、{} 張照片、轉碼 {} 段｜{}",
-                            report.video_count,
-                            report.photo_count,
-                            report.transcoded_count,
-                            report.encoder_used.label()
-                        )),
+                        MergeOutcome::Completed(report) => {
+                            let missing_note = if report.skipped_missing.is_empty() {
+                                String::new()
+                            } else {
+                                format!("、略過缺檔 {} 項", report.skipped_missing.len())
+                            };
+                            Ok(format!(
+                                "時間軸合併結束：{} 支影片、{} 張照片、完整轉碼 {} 段、僅音軌統一 {} 段{}｜{}",
+                                report.video_count,
+                                report.photo_count,
+                                report.transcoded_count,
+                                report.audio_only_count,
+                                missing_note,
+                                report.encoder_used.label()
+                            ))
+                        }
                     }
                 });
             }

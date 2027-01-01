@@ -61,19 +61,32 @@ pub(crate) fn spawn_auto_stitch_and_merge(
             },
         )?;
 
-        if let BatchOutcome::Paused {
-            completed,
-            remaining,
-        } = stitch_outcome
-        {
-            return Ok(format!(
-                "已於階段 1 暫停轉檔：已完成 {completed} 筆（已保留），剩餘 {remaining} 筆待續傳；尚未進入時間軸合併。"
-            ));
-        }
+        let stitch_summary = match stitch_outcome {
+            BatchOutcome::Paused {
+                completed,
+                remaining,
+            } => {
+                return Ok(format!(
+                    "已於階段 1 暫停轉檔：已完成 {completed} 筆（已保留），剩餘 {remaining} 筆待續傳；尚未進入時間軸合併。"
+                ));
+            }
+            BatchOutcome::Completed(s) => s,
+        };
 
-        let _ = tx.send(WorkerMessage::Log(
-            "🎯 階段 1（多檔拼接轉檔）已完成（總進度 70%），即將開始階段 2（時間軸合併為單一 360° MP4）...".to_string(),
-        ));
+        if !stitch_summary.failed.is_empty() {
+            let _ = tx.send(WorkerMessage::Log(format!(
+                "⚠️ 階段 1 完成但有 {} 筆素材拼接失敗（總計 {}｜新完成 {}｜沿用 {}）；階段 2 將自動對接替代檔或略過缺檔以繼續合併其餘素材。",
+                stitch_summary.failed.len(),
+                stitch_summary.total,
+                stitch_summary.succeeded,
+                stitch_summary.skipped,
+            )));
+        } else {
+            let _ = tx.send(WorkerMessage::Log(format!(
+                "🎯 階段 1（多檔拼接轉檔）全數完成（總計 {}｜新完成 {}｜沿用 {}，總進度 70%），即將開始階段 2（時間軸合併為單一 360° MP4）...",
+                stitch_summary.total, stitch_summary.succeeded, stitch_summary.skipped
+            )));
+        }
 
         // === 階段 2：70% ~ 100% 時間軸合併與 360° 球面標籤 ===
         let tx_log2 = tx.clone();
@@ -98,18 +111,26 @@ pub(crate) fn spawn_auto_stitch_and_merge(
             } => Ok(format!(
                 "已完成所有多檔拼接轉檔（70%），並於時間軸合併階段暫停：已完成分段 {completed} 段，剩餘 {remaining} 項待處理。"
             )),
-            MergeOutcome::Completed(report) => Ok(format!(
-                "{}自動化完成：{} 支影片、{} 張照片已依序合成為 {}（360° 標籤：{}）",
-                if dry_run { "[預覽] " } else { "" },
-                report.video_count,
-                report.photo_count,
-                report.output_path.display(),
-                match report.has_spherical_metadata {
-                    Some(true) => "已確認",
-                    Some(false) => "未偵測到",
-                    None => "預覽略過",
-                }
-            )),
+            MergeOutcome::Completed(report) => {
+                let missing_note = if report.skipped_missing.is_empty() {
+                    String::new()
+                } else {
+                    format!("｜略過缺檔 {} 項", report.skipped_missing.len())
+                };
+                Ok(format!(
+                    "{}自動化完成：{} 支影片、{} 張照片已依序合成為 {}（360° 標籤：{}{}）",
+                    if dry_run { "[預覽] " } else { "" },
+                    report.video_count,
+                    report.photo_count,
+                    report.output_path.display(),
+                    match report.has_spherical_metadata {
+                        Some(true) => "已確認",
+                        Some(false) => "未偵測到",
+                        None => "預覽略過",
+                    },
+                    missing_note,
+                ))
+            }
         }
     });
 }

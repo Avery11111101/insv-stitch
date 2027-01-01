@@ -3,6 +3,14 @@
 本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
 
 ## v0.4.0（開發中）
+- **批次輸出完整性修復（防漏檔／57 變 56）**：
+  - `src/pipeline.rs` 修正 `state.json` 續傳判斷，必須同時驗證目標輸出檔存在且大小 > 0 才略過（避免切換照片格式 `.jpg`↔`.png` 或刪除輸出檔後被誤判略過）；新增不同資料夾同名去重命名（`_2`、`_3`）、SDK 暫存目錄實際產出自動偵測、照片 PNG 失敗自動降級 JPG 重試，以及批次完成後完整統計摘要（總計／新完成／沿用／失敗明細）。
+- **FFmpeg 智慧規則引擎（`src/ffmpeg_rules.rs`）**：
+  - 合併前自動預檢輸入檔：照片缺檔時自動搜尋同目錄既有替代格式（`.png`↔`.jpg`↔`.jpeg`），真正缺檔或空檔則彙整警告並安全略過，不再因單一缺檔中斷整批合併。
+  - 擴充 `src/probe.rs` 探測音軌（有無音軌、編碼、取樣率、聲道）、VFR、SAR、廣色域與色彩範圍；視訊一致但音軌缺失或異規格時改走「視訊無損 `-c:v copy`＋僅音軌統一／補 48kHz 立體聲靜音」，兼顧速度與相容性。
+  - 純 10-bit 影片自動保留 `yuv420p10le`（NVENC/QSV/AMF/VideoToolbox 自動對應 `p010le`），不再無謂降轉 8-bit；偵測 HDR 影片與 SDR 照片混剪時自動觸發 BT.709 一致化處理。
+  - 強制偶數寬高與編碼器解析度安全上限（如超高解析純照片自動縮放至安全 8K `7680x3840`）、補齊 `setsar=1`、BT.709/TV Range 標記、統一 `-video_track_timescale 90000` 與 `-hide_banner -loglevel warning -stats`。
+  - 建立多層容錯重試鏈（GPU 硬解＋硬編 → CPU 解碼＋GPU 編碼 → 精簡相容 GPU 參數／關閉 `zscale` → CPU 軟體編碼保底）與 Concat 救援（`-c copy` → `+genpts` → GPU 重編 → CPU 重編），並依錯誤類型即時分類（不可重試 I/O 錯誤立刻中止）與輸出精簡中文診斷。
 - **即時日誌串流**：`src/sdk.rs` 新增 `run_sdk_stitch_streaming`、`src/merge.rs` 新增 `run_ffmpeg_streaming`，轉檔時逐行即時串流 MediaSDK 與 FFmpeg 輸出至 CLI / GUI 處理紀錄。
 - **除錯與日誌診斷**：支援 `--debug`、`--log_level`（`verbose | info | warning | error | fatal`）與 `--log_file`，可確認 CUDA / NVENC / NVDEC 是否正常啟用；`doctor` 同步回報各項進階旗標支援狀態。
 - **畫質增強與配件補償**：支援 `-enable_colorplus`（ColorPlus 色彩增強）、`-enable_coolingshell`（散熱殼偵測矯正）與 `-camera_accessory_type`（保護鏡／潛水殼代碼）。

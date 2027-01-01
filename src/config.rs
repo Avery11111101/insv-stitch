@@ -85,7 +85,7 @@ pub struct ColorGradingParams {
 
 impl ColorGradingParams {
     /// 是否全部保持預設 0 值（未套用任何調色）。
-    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    #[allow(dead_code)]
     pub fn is_neutral(&self) -> bool {
         *self == Self::default()
     }

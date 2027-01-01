@@ -22,13 +22,24 @@ use crate::staging::{
     JobTempDir,
 };
 use crate::state::StateStore;
+use std::collections::HashSet;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+/// 批次轉檔完成統計摘要。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BatchSummary {
+    pub total: usize,
+    pub succeeded: usize,
+    pub skipped: usize,
+    pub failed: Vec<(PathBuf, String)>,
+}
 
 /// 批次轉檔執行結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BatchOutcome {
-    Completed,
+    Completed(BatchSummary),
     Paused { completed: usize, remaining: usize },
 }
 
@@ -134,18 +145,23 @@ where
         }
     };
 
+    let planned_outputs = plan_unique_output_paths(&config.output_dir, sources, preset);
+    let mut summary = BatchSummary {
+        total,
+        ..Default::default()
+    };
+
     for (idx, source) in sources.iter().enumerate() {
         if pause_flag
             .map(|f| f.load(Ordering::Relaxed))
             .unwrap_or(false)
         {
             let mut remaining = 0usize;
-            for rest in &sources[idx..] {
+            for (r_offset, rest) in sources[idx..].iter().enumerate() {
                 let r_key = rest.to_string_lossy().into_owned();
-                if !state.is_completed(&r_key) {
-                    let r_fmt = target_format_for_source_with_preset(rest, preset);
-                    let r_out = build_final_output_path(&config.output_dir, rest, &r_fmt);
-                    state.mark_pending(&r_key, &r_out);
+                let r_out = &planned_outputs[idx + r_offset];
+                if !is_completed_and_valid(&state, &r_key, r_out) {
+                    state.mark_pending(&r_key, r_out);
                     remaining += 1;
                 }
             }
@@ -165,21 +181,32 @@ where
             .to_string_lossy()
             .into_owned();
         let key = source.to_string_lossy().into_owned();
+        let target_format = target_format_for_source_with_preset(source, preset);
+        let final_output = planned_outputs[idx].clone();
+
         if state.is_completed(&key) {
-            on_log(&format!("⏭️ 略過已完成：{}", source.display()));
-            let done = idx + 1;
-            on_progress(ProgressUpdate {
-                stage: format!("略過已完成 ({done}/{total})"),
-                current_item: file_name,
-                completed: done,
-                total,
-                fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
-            });
-            continue;
+            if is_non_empty_file(&final_output) {
+                on_log(&format!(
+                    "⏭️ 略過已完成（已驗證檔案存在）：{}",
+                    final_output.display()
+                ));
+                summary.skipped += 1;
+                let done = idx + 1;
+                on_progress(ProgressUpdate {
+                    stage: format!("略過已完成 ({done}/{total})"),
+                    current_item: file_name,
+                    completed: done,
+                    total,
+                    fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
+                });
+                continue;
+            }
+            on_log(&format!(
+                "🔄 狀態檔標記已完成，但目標輸出不存在或格式已變更（預期 {}），將重新轉檔。",
+                final_output.display()
+            ));
         }
 
-        let target_format = target_format_for_source_with_preset(source, preset);
-        let final_output = build_final_output_path(&config.output_dir, source, &target_format);
         on_log(&format!("▶️ [{}/{}] 處理：{}", idx + 1, total, source.display()));
         on_progress(ProgressUpdate {
             stage: if dry_run {
@@ -257,6 +284,7 @@ where
                 final_args.join(" ")
             ));
             on_log(&format!("   [模擬預覽] 預期搬移至：{}", final_output.display()));
+            summary.succeeded += 1;
             let done = idx + 1;
             on_progress(ProgressUpdate {
                 stage: format!("預覽分析完成 ({done}/{total})"),
@@ -269,7 +297,7 @@ where
         }
 
         let job_id = new_job_id(idx);
-        let result = process_single_file(
+        let result = process_single_file_with_fallback(
             config,
             preset,
             &target_format,
@@ -281,13 +309,15 @@ where
             &mut on_log,
         );
         match result {
-            Ok(spherical) => {
-                on_log(&format!("✅ 完成：{}", final_output.display()));
-                state.mark_completed(&key, &final_output, spherical);
+            Ok((actual_output, spherical)) => {
+                on_log(&format!("✅ 完成：{}", actual_output.display()));
+                state.mark_completed(&key, &actual_output, spherical);
+                summary.succeeded += 1;
             }
             Err(err) => {
                 on_log(&format!("❌ 失敗：{} -> {err}", source.display()));
-                state.mark_failed(&key, &final_output, err);
+                state.mark_failed(&key, &final_output, err.clone());
+                summary.failed.push((source.clone(), err));
             }
         }
         state.save(&config.state_file_path)?;
@@ -296,8 +326,10 @@ where
         on_progress(ProgressUpdate {
             stage: if done < total {
                 format!("已完成 {done}/{total}")
-            } else {
+            } else if summary.failed.is_empty() {
                 "全部處理完成".to_string()
+            } else {
+                format!("處理結束（{} 筆失敗）", summary.failed.len())
             },
             current_item: file_name,
             completed: done,
@@ -306,9 +338,79 @@ where
         });
     }
 
-    Ok(BatchOutcome::Completed)
+    if summary.failed.is_empty() {
+        on_log(&format!(
+            "📊 批次拼接統計：總計 {}｜新完成 {}｜沿用已完成 {}｜失敗 0",
+            summary.total, summary.succeeded, summary.skipped
+        ));
+    } else {
+        on_log(&format!(
+            "⚠️ 批次拼接統計：總計 {}｜新完成 {}｜沿用已完成 {}｜失敗 {}（下列素材未成功產出）：",
+            summary.total,
+            summary.succeeded,
+            summary.skipped,
+            summary.failed.len()
+        ));
+        for (failed_src, reason) in &summary.failed {
+            let short = reason.lines().next().unwrap_or(reason);
+            on_log(&format!("   - {}：{short}", failed_src.display()));
+        }
+    }
+
+    Ok(BatchOutcome::Completed(summary))
 }
 
+/// 執行單檔拼接，並在特定可救援情況下自動容錯（例如照片 PNG 失敗時自動降級 JPG 重試，
+/// 或 MediaSDK 輸出副檔名不同時於暫存目錄自動回收）。
+#[allow(clippy::too_many_arguments)]
+fn process_single_file_with_fallback<FLog: FnMut(&str)>(
+    config: &AppConfig,
+    preset: &StitchPreset,
+    target_format: &OutputFormat,
+    resolved_output_size: Option<&str>,
+    sdk_caps: Option<&SdkCapabilities>,
+    source: &Path,
+    final_output: &Path,
+    job_id: &str,
+    on_log: &mut FLog,
+) -> Result<(PathBuf, Option<bool>), String> {
+    match process_single_file(
+        config,
+        preset,
+        target_format,
+        resolved_output_size,
+        sdk_caps,
+        source,
+        final_output,
+        job_id,
+        on_log,
+    ) {
+        Ok(res) => Ok(res),
+        Err(first_err) if *target_format == OutputFormat::Png => {
+            on_log(&format!(
+                "   ⚠️ PNG 匯出失敗，自動降級改以 JPG 重試此照片（原錯誤：{}）",
+                first_err.lines().next().unwrap_or(&first_err)
+            ));
+            let jpg_output = final_output.with_extension("jpg");
+            let retry_job_id = format!("{job_id}_jpg");
+            process_single_file(
+                config,
+                preset,
+                &OutputFormat::Jpg,
+                resolved_output_size,
+                sdk_caps,
+                source,
+                &jpg_output,
+                &retry_job_id,
+                on_log,
+            )
+            .map_err(|retry_err| format!("PNG 失敗（{first_err}）；降級 JPG 重試亦失敗（{retry_err}）"))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn process_single_file<FLog: FnMut(&str)>(
     config: &AppConfig,
     preset: &StitchPreset,
@@ -319,10 +421,10 @@ fn process_single_file<FLog: FnMut(&str)>(
     final_output: &Path,
     job_id: &str,
     on_log: &mut FLog,
-) -> Result<Option<bool>, String> {
+) -> Result<(PathBuf, Option<bool>), String> {
     let job_dir = JobTempDir::create(&config.temp_root_dir, job_id)?;
     let (staged_input, input_mode) = prepare_input_path(source, job_dir.path())?;
-    let staged_output = job_dir
+    let expected_staged = job_dir
         .path()
         .join(format!("output.{}", target_format.extension()));
 
@@ -333,7 +435,7 @@ fn process_single_file<FLog: FnMut(&str)>(
         target_format,
         resolved_output_size,
         &staged_input,
-        &staged_output,
+        &expected_staged,
     );
     let effective_args = if let Some(caps) = sdk_caps {
         let check = validate_sdk_command(caps, preset, target_format, &raw_args);
@@ -348,8 +450,42 @@ fn process_single_file<FLog: FnMut(&str)>(
         on_log(&format!("   [SDK] {line}"));
     })?;
 
+    // 若預期檔名不存在，檢查暫存目錄是否有 SDK 寫出的其他非空輸出檔（如副檔名差異）
+    let (staged_output, actual_final_output, actual_format) = if is_non_empty_file(&expected_staged)
+    {
+        (
+            expected_staged,
+            final_output.to_path_buf(),
+            target_format.clone(),
+        )
+    } else if let Some(discovered) = discover_sdk_output_in_job_dir(job_dir.path()) {
+        let ext = discovered
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or(target_format.extension())
+            .to_ascii_lowercase();
+        let resolved_fmt = match ext.as_str() {
+            "jpg" | "jpeg" => OutputFormat::Jpg,
+            "png" => OutputFormat::Png,
+            "mp4" => OutputFormat::Mp4,
+            _ => target_format.clone(),
+        };
+        let adjusted_final = final_output.with_extension(&ext);
+        on_log(&format!(
+            "   ℹ️ 偵測到 MediaSDK 實際輸出檔為 {}，自動調整目標為 {}",
+            discovered.file_name().unwrap_or_default().to_string_lossy(),
+            adjusted_final.display()
+        ));
+        (discovered, adjusted_final, resolved_fmt)
+    } else {
+        return Err(format!(
+            "MediaSDK 回報成功但找不到非空暫存輸出檔（預期 {}）",
+            expected_staged.display()
+        ));
+    };
+
     if preset.preserve_camera_metadata {
-        match target_format {
+        match actual_format {
             OutputFormat::Jpg | OutputFormat::Png => {
                 let pano_size = resolved_output_size
                     .or(preset.output_size.as_deref())
@@ -369,7 +505,7 @@ fn process_single_file<FLog: FnMut(&str)>(
     }
 
     let mut spherical = None;
-    if *target_format == OutputFormat::Mp4 {
+    if actual_format == OutputFormat::Mp4 {
         match verify_output_media(&config.ffprobe_path, &staged_output) {
             Ok(report) => {
                 on_log(&format!("   驗證：{}", report.raw_summary));
@@ -406,9 +542,88 @@ fn process_single_file<FLog: FnMut(&str)>(
         spherical = Some(true);
     }
 
-    let move_mode = commit_output_file(&staged_output, final_output)?;
+    let move_mode = commit_output_file(&staged_output, &actual_final_output)?;
     on_log(&format!("   回寫模式：{move_mode}"));
-    Ok(spherical)
+    Ok((actual_final_output, spherical))
+}
+
+fn is_non_empty_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false)
+}
+
+/// 判斷該來源是否已在 `state.json` 完成且實際目標檔案存在、非空。
+pub fn is_completed_and_valid(state: &StateStore, source_key: &str, final_output: &Path) -> bool {
+    state.is_completed(source_key) && is_non_empty_file(final_output)
+}
+
+/// 若預期的 `output.*` 不存在，掃描暫存目錄找出 MediaSDK 實際產出的非空媒體檔（排除 `input.*`）。
+fn discover_sdk_output_in_job_dir(job_dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(job_dir).ok()?;
+    let mut candidates = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !is_non_empty_file(&p) {
+            continue;
+        }
+        let name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if name.starts_with("input.") {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if matches!(ext.as_str(), "mp4" | "jpg" | "jpeg" | "png") {
+            candidates.push(p);
+        }
+    }
+    if candidates.len() == 1 {
+        candidates.into_iter().next()
+    } else {
+        None
+    }
+}
+
+/// 為批次來源規劃不互蓋的最終輸出路徑（若不同子目錄出現同名來源檔，自動附加 `_2`、`_3` 後綴）。
+pub fn plan_unique_output_paths(
+    output_dir: &Path,
+    sources: &[PathBuf],
+    preset: &StitchPreset,
+) -> Vec<PathBuf> {
+    let mut used = HashSet::new();
+    let mut planned = Vec::with_capacity(sources.len());
+    for src in sources {
+        let fmt = target_format_for_source_with_preset(src, preset);
+        let base = build_final_output_path(output_dir, src, &fmt);
+        let key_lower = base.to_string_lossy().to_ascii_lowercase();
+        if used.insert(key_lower) {
+            planned.push(base);
+            continue;
+        }
+        let stem = src
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("stitched");
+        let ext = fmt.extension();
+        let mut seq = 2usize;
+        loop {
+            let candidate = output_dir.join(format!("{stem}_{seq}.{ext}"));
+            let ck = candidate.to_string_lossy().to_ascii_lowercase();
+            if used.insert(ck) {
+                planned.push(candidate);
+                break;
+            }
+            seq += 1;
+        }
+    }
+    planned
 }
 
 /// 將子階段的進度（0.0～1.0）線性映射到總進度區間 `[start, end]`。
@@ -441,4 +656,52 @@ pub fn build_final_output_path(output_dir: &Path, source: &Path, target_format: 
         .and_then(|s| s.to_str())
         .unwrap_or("stitched");
     output_dir.join(format!("{stem}.{}", target_format.extension()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skips_completed_only_when_expected_output_exists_and_non_empty() {
+        let dir = std::env::temp_dir().join("insv_stitch_test_pipeline_valid");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let existing_jpg = dir.join("IMG_001.jpg");
+        fs::write(&existing_jpg, b"jpeg-bytes").unwrap();
+        let wanted_png = dir.join("IMG_001.png");
+
+        let mut store = StateStore::default();
+        store.mark_completed("D:\\DCIM\\IMG_001.insp", &existing_jpg, Some(true));
+
+        assert!(is_completed_and_valid(
+            &store,
+            "D:\\DCIM\\IMG_001.insp",
+            &existing_jpg
+        ));
+        // 若設定已改為 PNG，目標 PNG 不存在時不可誤判略過
+        assert!(!is_completed_and_valid(
+            &store,
+            "D:\\DCIM\\IMG_001.insp",
+            &wanted_png
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deduplicates_identical_output_names_from_different_folders() {
+        let preset = StitchPreset::default();
+        let sources = vec![
+            PathBuf::from("D:/TripA/IMG_001.insp"),
+            PathBuf::from("D:/TripB/IMG_001.insp"),
+            PathBuf::from("D:/TripC/IMG_001.insp"),
+        ];
+        let planned = plan_unique_output_paths(Path::new("output"), &sources, &preset);
+        assert_eq!(planned.len(), 3);
+        assert_eq!(planned[0], PathBuf::from("output/IMG_001.jpg"));
+        assert_eq!(planned[1], PathBuf::from("output/IMG_001_2.jpg"));
+        assert_eq!(planned[2], PathBuf::from("output/IMG_001_3.jpg"));
+    }
 }
