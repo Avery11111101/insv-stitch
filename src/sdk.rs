@@ -7,10 +7,12 @@ use crate::encoding::decode_output;
 use std::path::Path;
 use std::process::Command;
 
-/// 依據設定與預設組裝 `MediaSDKTest.exe` 的命令列參數。
+/// 依據設定、預設與（選填）自動探測到的原素材尺寸，組裝 `MediaSDKTest.exe` 命令列參數。
 pub fn build_sdk_args(
     config: &AppConfig,
     preset: &StitchPreset,
+    target_format: &OutputFormat,
+    resolved_output_size: Option<&str>,
     input_path: &Path,
     output_path: &Path,
 ) -> Vec<String> {
@@ -25,28 +27,55 @@ pub fn build_sdk_args(
         preset.stitch_type.as_sdk_arg().to_string(),
     ];
 
-    if let Some(size) = &preset.output_size {
-        if !size.trim().is_empty() {
-            args.push("-output_size".to_string());
-            args.push(size.trim().to_string());
+    let effective_size = resolved_output_size
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            preset
+                .output_size
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        });
+
+    if let Some(size) = effective_size {
+        args.push("-output_size".to_string());
+        args.push(size.to_string());
+    }
+
+    if *target_format == OutputFormat::Jpg {
+        args.push("-image_type".to_string());
+        args.push("jpg".to_string());
+    }
+
+    if *target_format == OutputFormat::Mp4 {
+        // SDK 3.2.0 確認：-bitrate 0 代表跟隨原件碼率。
+        if preset.bitrate_bps > 0 {
+            args.push("-bitrate".to_string());
+            args.push(preset.bitrate_bps.to_string());
+        }
+        let width_over_4k = effective_size
+            .and_then(|s| s.split('x').next())
+            .and_then(|w| w.parse::<u32>().ok())
+            .map(|w| w > 4096)
+            .unwrap_or(false);
+        if preset.enable_h265_encoder || width_over_4k {
+            args.push("-enable_h265_encoder".to_string());
         }
     }
 
-    if preset.bitrate_bps > 0 && preset.output_format == OutputFormat::Mp4 {
-        args.push("-bitrate".to_string());
-        args.push(preset.bitrate_bps.to_string());
-    }
-
-    if preset.enable_h265_encoder && preset.output_format == OutputFormat::Mp4 {
-        args.push("-enable_h265_encoder".to_string());
-    }
-    if preset.enable_deflicker {
+    if preset.enable_deflicker && *target_format == OutputFormat::Mp4 {
         args.push("-enable_deflicker".to_string());
     }
+
+    // MediaSDK 3.2.0 的 -enable_flowstate 預設為 ON，關閉時必須明確傳入 -disable_flowstate。
     if preset.enable_flowstate {
         args.push("-enable_flowstate".to_string());
+    } else {
+        args.push("-disable_flowstate".to_string());
     }
-    // 企劃書規定：-enable_directionlock 必須搭配 -enable_flowstate 才會生效。
+
+    // -enable_directionlock 必須搭配 -enable_flowstate 才會生效。
     if preset.enable_directionlock && preset.enable_flowstate {
         args.push("-enable_directionlock".to_string());
     }
@@ -67,6 +96,8 @@ pub fn build_sdk_args(
 pub fn run_sdk_stitch(
     config: &AppConfig,
     preset: &StitchPreset,
+    target_format: &OutputFormat,
+    resolved_output_size: Option<&str>,
     input_path: &Path,
     output_path: &Path,
 ) -> Result<String, String> {
@@ -77,7 +108,14 @@ pub fn run_sdk_stitch(
         ));
     }
 
-    let args = build_sdk_args(config, preset, input_path, output_path);
+    let args = build_sdk_args(
+        config,
+        preset,
+        target_format,
+        resolved_output_size,
+        input_path,
+        output_path,
+    );
     let output = Command::new(&config.sdk_exe_path)
         .args(&args)
         .output()
@@ -99,7 +137,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn builds_expected_flags_with_directionlock_guard() {
+    fn builds_expected_flags_with_directionlock_guard_and_disable_flowstate() {
         let cfg = AppConfig::default();
         let mut preset = StitchPreset::default();
         preset.enable_flowstate = false;
@@ -108,13 +146,36 @@ mod tests {
         let args = build_sdk_args(
             &cfg,
             &preset,
+            &OutputFormat::Mp4,
+            Some("5760x2880"),
             Path::new("E:/DCIM/Camera01/VID_001.insv"),
             Path::new("D:/tmp/job_1/out.mp4"),
         );
 
         assert!(args.contains(&"-inputs".to_string()));
-        assert!(args.contains(&"-output_size".to_string()));
+        assert!(args.contains(&"5760x2880".to_string()));
         assert!(args.contains(&"-enable_h265_encoder".to_string()));
+        assert!(args.contains(&"-disable_flowstate".to_string()));
+        assert!(!args.contains(&"-enable_flowstate".to_string()));
         assert!(!args.contains(&"-enable_directionlock".to_string()));
+    }
+
+    #[test]
+    fn photo_args_skip_video_only_flags() {
+        let cfg = AppConfig::default();
+        let preset = StitchPreset::default();
+        let args = build_sdk_args(
+            &cfg,
+            &preset,
+            &OutputFormat::Jpg,
+            Some("11904x5952"),
+            Path::new("E:/DCIM/Camera01/IMG_001.insp"),
+            Path::new("D:/tmp/job_2/out.jpg"),
+        );
+
+        assert!(args.contains(&"-image_type".to_string()));
+        assert!(args.contains(&"jpg".to_string()));
+        assert!(!args.contains(&"-enable_h265_encoder".to_string()));
+        assert!(!args.contains(&"-enable_deflicker".to_string()));
     }
 }

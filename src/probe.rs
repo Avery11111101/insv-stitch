@@ -4,6 +4,99 @@ use crate::encoding::decode_output;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// 來源素材之規格探測結果（用於自動對齊原畫質輸出）。
+#[derive(Debug, Clone, Default)]
+pub struct SourceMediaInfo {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub equirectangular_size: Option<String>,
+    pub duration_secs: Option<f64>,
+    pub creation_time: Option<String>,
+}
+
+/// 依原始素材寬高換算 2:1 等距柱狀（equirectangular）輸出尺寸。
+/// - 單鏡頭魚眼軌（例如 `.insv` 雙軌各 `2880x2880`）：`width * 2` x `height` = `5760x2880`。
+/// - 已是 2:1 全景（例如 `.insp` `11904x5952`）：維持原尺寸。
+pub fn compute_equirectangular_size(width: u32, height: u32) -> Option<String> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    if width >= height.saturating_mul(2) {
+        Some(format!("{width}x{height}"))
+    } else if width == height {
+        Some(format!("{}x{}", width.saturating_mul(2), height))
+    } else {
+        let target_w = height.saturating_mul(2);
+        Some(format!("{target_w}x{height}"))
+    }
+}
+
+/// 透過 `ffprobe` 探測原始 `.insv` / `.insp` 的解析度、時長與建立時間。
+pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMediaInfo, String> {
+    let resolved = resolve_tool_path(ffprobe_bin);
+    let output = Command::new(&resolved)
+        .args([
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
+        .arg(source)
+        .output()
+        .map_err(|e| format!("探測來源素材失敗：{e}"))?;
+
+    if !output.status.success() {
+        let stderr = decode_output(&output.stderr);
+        return Err(format!("ffprobe 讀取來源失敗：{stderr}"));
+    }
+
+    let raw = decode_output(&output.stdout);
+    let val: serde_json::Value =
+        serde_json::from_str(&raw).map_err(|e| format!("解析 ffprobe JSON 失敗：{e}"))?;
+
+    let mut width = None;
+    let mut height = None;
+    if let Some(streams) = val.get("streams").and_then(|s| s.as_array()) {
+        for st in streams {
+            if st.get("codec_type").and_then(|c| c.as_str()) == Some("video") {
+                width = st.get("width").and_then(|w| w.as_u64()).map(|n| n as u32);
+                height = st.get("height").and_then(|h| h.as_u64()).map(|n| n as u32);
+                if width.is_some() && height.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+
+    let equirectangular_size = match (width, height) {
+        (Some(w), Some(h)) => compute_equirectangular_size(w, h),
+        _ => None,
+    };
+
+    let duration_secs = val
+        .get("format")
+        .and_then(|f| f.get("duration"))
+        .and_then(|d| d.as_str())
+        .and_then(|s| s.parse::<f64>().ok());
+
+    let creation_time = val
+        .get("format")
+        .and_then(|f| f.get("tags"))
+        .and_then(|t| t.get("creation_time"))
+        .and_then(|c| c.as_str())
+        .map(|s| s.to_string());
+
+    Ok(SourceMediaInfo {
+        width,
+        height,
+        equirectangular_size,
+        duration_secs,
+        creation_time,
+    })
+}
+
 /// `ffprobe` 檢查結果摘要。
 #[derive(Debug, Clone)]
 pub struct ProbeReport {
@@ -43,9 +136,35 @@ pub fn resolve_tool_path(configured: &str) -> PathBuf {
         if let Some(found) = find_in_winget(configured) {
             return found;
         }
+        if let Some(found) = find_in_local_programs(configured) {
+            return found;
+        }
     }
 
     as_path
+}
+
+#[cfg(windows)]
+fn find_in_local_programs(bin_name: &str) -> Option<PathBuf> {
+    let exe_name = if bin_name.to_ascii_lowercase().ends_with(".exe") {
+        bin_name.to_string()
+    } else {
+        format!("{bin_name}.exe")
+    };
+    let local_app_data = std::env::var("LOCALAPPDATA").ok()?;
+    let programs_dir = PathBuf::from(local_app_data).join("Programs");
+    let lower_stem = bin_name.to_ascii_lowercase();
+    if lower_stem.contains("exiftool") {
+        let candidate = programs_dir.join("ExifTool").join("ExifTool.exe");
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    let direct = programs_dir.join(&exe_name);
+    if direct.exists() {
+        return Some(direct);
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -146,4 +265,26 @@ pub fn verify_output_media(ffprobe_bin: &str, media_path: &Path) -> Result<Probe
             "未偵測到球面標籤（建議後續補寫 Google Spatial Media Metadata，僅勾 Spherical）".to_string()
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_equirectangular_size_for_insv_and_insp() {
+        assert_eq!(
+            compute_equirectangular_size(2880, 2880),
+            Some("5760x2880".to_string())
+        );
+        assert_eq!(
+            compute_equirectangular_size(3840, 3840),
+            Some("7680x3840".to_string())
+        );
+        assert_eq!(
+            compute_equirectangular_size(11904, 5952),
+            Some("11904x5952".to_string())
+        );
+        assert_eq!(compute_equirectangular_size(0, 0), None);
+    }
 }
