@@ -11,6 +11,7 @@ mod encoding;
 #[cfg(feature = "gui")]
 mod gui;
 mod merge;
+mod merge_encoder;
 mod metadata;
 mod pipeline;
 mod probe;

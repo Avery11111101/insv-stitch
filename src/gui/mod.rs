@@ -8,6 +8,7 @@
 
 mod datetime_picker;
 mod dialog;
+mod monitor;
 mod tooltips;
 mod views_ops;
 
@@ -15,6 +16,7 @@ use crate::config::AppConfig;
 use crate::pipeline::ProgressUpdate;
 use datetime_picker::{DateTimePickerState, DateTimeTarget};
 use dialog::{pick_paths, PickerKind, PickerTarget};
+use monitor::ResourceMonitor;
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -69,12 +71,13 @@ pub struct InsvStitchApp {
     pub(crate) bitrate_text: String,
     pub(crate) spatial_media_text: String,
 
-    // 即時進度與背景任務
+    // 即時進度、系統資源監控與背景任務
     pub(crate) progress: Option<ProgressUpdate>,
     pub(crate) task_started_at: Option<Instant>,
     pub(crate) last_task_summary: Option<String>,
     pub(crate) logs: Vec<String>,
     pub(crate) busy: bool,
+    monitor: ResourceMonitor,
     rx: Option<Receiver<WorkerMessage>>,
 }
 
@@ -125,6 +128,7 @@ impl InsvStitchApp {
             last_task_summary: None,
             logs: vec!["ℹ️ 已啟動 insv-stitch 桌面工作台。建議先在「環境檢查」確認 MediaSDK 狀態，再開始掃描轉檔。".to_string()],
             busy: false,
+            monitor: ResourceMonitor::start(),
             rx: None,
         }
     }
@@ -260,6 +264,40 @@ impl InsvStitchApp {
         }
     }
 
+    fn show_resource_strip(&self, ui: &mut egui::Ui) {
+        let snap = self.monitor.snapshot();
+        let cpu_text = snap
+            .cpu_percent
+            .map(|v| format!("CPU {v:.0}%"))
+            .unwrap_or_else(|| "CPU 偵測中".to_string());
+        let ram_text = match (snap.ram_used_gb, snap.ram_total_gb) {
+            (Some(used), Some(total)) if total > 0.0 => {
+                let pct = (used / total) * 100.0;
+                format!("RAM {used:.1}/{total:.1} GB ({pct:.0}%)")
+            }
+            (None, Some(total)) => format!("RAM 總計 {total:.1} GB"),
+            _ => "RAM 偵測中".to_string(),
+        };
+        let gpu_text = match (snap.gpu_percent, snap.gpu_vram_used_mb, snap.gpu_vram_total_mb) {
+            (Some(util), Some(used), Some(total)) => {
+                let name = snap.gpu_name.as_deref().unwrap_or("GPU");
+                format!("{name} {util:.0}%｜VRAM {used}/{total} MB")
+            }
+            (Some(util), _, _) => format!("GPU {util:.0}%"),
+            _ => "GPU 無法偵測".to_string(),
+        };
+
+        ui.horizontal_wrapped(|ui| {
+            ui.small("資源監控：");
+            ui.small(cpu_text);
+            ui.separator();
+            ui.small(ram_text);
+            ui.separator();
+            ui.small(gpu_text)
+                .on_hover_text("NVIDIA 顯卡透過 nvidia-smi 讀取；轉檔時若要對照工作管理員，請切到 GPU 的 Video Encode 圖表。");
+        });
+    }
+
     fn show_progress_bar(&self, ui: &mut egui::Ui) {
         if let Some(ref p) = self.progress {
             let elapsed = self
@@ -308,6 +346,8 @@ impl eframe::App for InsvStitchApp {
         self.poll_worker();
         if self.busy {
             ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(1500));
         }
 
         if let Some((target, new_value)) = self.dt_picker.show(ctx) {
@@ -341,8 +381,10 @@ impl eframe::App for InsvStitchApp {
 
         egui::TopBottomPanel::bottom("log_panel")
             .resizable(true)
-            .default_height(175.0)
+            .default_height(190.0)
             .show(ctx, |ui| {
+                self.show_resource_strip(ui);
+                ui.add_space(2.0);
                 self.show_progress_bar(ui);
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {

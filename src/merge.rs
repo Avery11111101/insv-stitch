@@ -9,6 +9,12 @@
 
 use crate::config::AppConfig;
 use crate::encoding::decode_output;
+use crate::merge_encoder::{
+    apply_no_window, detect_video_encoder_with_probe, encoder_tuning_args,
+};
+#[cfg(test)]
+use crate::merge_encoder::select_best_encoder;
+pub use crate::merge_encoder::EncoderKind;
 use crate::metadata::inject_video_spatial_media;
 use crate::pipeline::ProgressUpdate;
 use crate::probe::{probe_source_media, resolve_tool_path, verify_output_media, SourceMediaInfo};
@@ -56,47 +62,6 @@ pub struct ColorConsistencyReport {
     pub warnings: Vec<String>,
 }
 
-/// 可用編碼器類型（優先 GPU，無則回退 CPU）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EncoderKind {
-    NvencHevc,
-    AmfHevc,
-    QsvHevc,
-    VideoToolboxHevc,
-    NvencH264,
-    AmfH264,
-    QsvH264,
-    VideoToolboxH264,
-    Libx265,
-    Libx264,
-}
-
-impl EncoderKind {
-    pub fn ffmpeg_name(self) -> &'static str {
-        match self {
-            EncoderKind::NvencHevc => "hevc_nvenc",
-            EncoderKind::AmfHevc => "hevc_amf",
-            EncoderKind::QsvHevc => "hevc_qsv",
-            EncoderKind::VideoToolboxHevc => "hevc_videotoolbox",
-            EncoderKind::NvencH264 => "h264_nvenc",
-            EncoderKind::AmfH264 => "h264_amf",
-            EncoderKind::QsvH264 => "h264_qsv",
-            EncoderKind::VideoToolboxH264 => "h264_videotoolbox",
-            EncoderKind::Libx265 => "libx265",
-            EncoderKind::Libx264 => "libx264",
-        }
-    }
-
-    pub fn is_gpu(self) -> bool {
-        !matches!(self, EncoderKind::Libx265 | EncoderKind::Libx264)
-    }
-
-    pub fn label(self) -> String {
-        let mode = if self.is_gpu() { "GPU 硬體加速" } else { "CPU 回退" };
-        format!("{}（{mode}）", self.ffmpeg_name())
-    }
-}
-
 /// 統一輸出目標規格。
 #[derive(Debug, Clone)]
 pub struct TargetVideoSpec {
@@ -119,70 +84,6 @@ pub struct MergeReport {
     pub color_report: ColorConsistencyReport,
     pub output_path: PathBuf,
     pub has_spherical_metadata: Option<bool>,
-}
-
-/// 從 `ffmpeg -encoders` 輸出選擇最佳編碼器（GPU 優先，無則回退 CPU）。
-pub fn select_best_encoder(encoders_text: &str, prefer_hevc: bool, prefer_gpu: bool) -> EncoderKind {
-    let has = |name: &str| encoders_text.contains(name);
-    if prefer_gpu {
-        if prefer_hevc {
-            if has("hevc_videotoolbox") {
-                return EncoderKind::VideoToolboxHevc;
-            }
-            if has("hevc_nvenc") {
-                return EncoderKind::NvencHevc;
-            }
-            if has("hevc_amf") {
-                return EncoderKind::AmfHevc;
-            }
-            if has("hevc_qsv") {
-                return EncoderKind::QsvHevc;
-            }
-        } else {
-            if has("h264_videotoolbox") {
-                return EncoderKind::VideoToolboxH264;
-            }
-            if has("h264_nvenc") {
-                return EncoderKind::NvencH264;
-            }
-            if has("h264_amf") {
-                return EncoderKind::AmfH264;
-            }
-            if has("h264_qsv") {
-                return EncoderKind::QsvH264;
-            }
-        }
-    }
-    if prefer_hevc && has("libx265") {
-        EncoderKind::Libx265
-    } else if has("libx264") {
-        EncoderKind::Libx264
-    } else if prefer_hevc {
-        EncoderKind::Libx265
-    } else {
-        EncoderKind::Libx264
-    }
-}
-
-/// 偵測目前系統 `ffmpeg` 支援的最佳編碼器。
-pub fn detect_video_encoder(ffmpeg_bin: &str, prefer_hevc: bool, prefer_gpu: bool) -> EncoderKind {
-    let resolved = resolve_tool_path(ffmpeg_bin);
-    let output = Command::new(&resolved)
-        .args(["-hide_banner", "-encoders"])
-        .output();
-    match output {
-        Ok(out) if out.status.success() => {
-            let text = decode_output(&out.stdout);
-            select_best_encoder(&text, prefer_hevc, prefer_gpu)
-        }
-        _ => {
-            if prefer_hevc {
-                EncoderKind::Libx265
-            } else {
-                EncoderKind::Libx264
-            }
-        }
-    }
 }
 
 /// 掃描指定目錄內已轉檔的 `.mp4`（及選用 `.jpg` / `.jpeg`），依拍攝時間排序。
@@ -333,12 +234,13 @@ pub fn needs_transcode(info: &SourceMediaInfo, spec: &TargetVideoSpec) -> bool {
     !(size_match && codec_match && fps_match && pix_match)
 }
 
-/// 組裝 FFmpeg 影片統一轉碼參數。
+/// 組裝 FFmpeg 影片統一轉碼參數（支援可選硬體解碼與各編碼器最佳化參數）。
 pub fn build_ffmpeg_transcode_args(
     input: &Path,
     output: &Path,
     spec: &TargetVideoSpec,
     encoder: EncoderKind,
+    hwaccel: Option<&str>,
 ) -> Vec<String> {
     let mut vf = format!(
         "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,fps={:.3}",
@@ -350,15 +252,20 @@ pub fn build_ffmpeg_transcode_args(
         vf.push_str(&format!(",format={}", spec.pix_fmt));
     }
 
-    let mut args = vec![
-        "-y".to_string(),
+    let mut args = vec!["-y".to_string()];
+    if let Some(accel) = hwaccel {
+        args.push("-hwaccel".to_string());
+        args.push(accel.to_string());
+    }
+    args.extend([
         "-i".to_string(),
         input.to_string_lossy().into_owned(),
         "-vf".to_string(),
         vf,
         "-c:v".to_string(),
         encoder.ffmpeg_name().to_string(),
-    ];
+    ]);
+    args.extend(encoder_tuning_args(encoder));
 
     if spec.tonemap_to_sdr {
         args.extend([
@@ -398,7 +305,7 @@ pub fn build_ffmpeg_photo_to_clip_args(
         "scale={}:{}:force_original_aspect_ratio=decrease,pad={}:{}:(ow-iw)/2:(oh-ih)/2,fps={:.3},format={}",
         spec.width, spec.height, spec.width, spec.height, spec.fps, spec.pix_fmt
     );
-    vec![
+    let mut args = vec![
         "-y".to_string(),
         "-loop".to_string(),
         "1".to_string(),
@@ -416,6 +323,9 @@ pub fn build_ffmpeg_photo_to_clip_args(
         vf,
         "-c:v".to_string(),
         encoder.ffmpeg_name().to_string(),
+    ];
+    args.extend(encoder_tuning_args(encoder));
+    args.extend([
         "-c:a".to_string(),
         "aac".to_string(),
         "-ar".to_string(),
@@ -426,7 +336,8 @@ pub fn build_ffmpeg_photo_to_clip_args(
         "-movflags".to_string(),
         "+faststart".to_string(),
         output.to_string_lossy().into_owned(),
-    ]
+    ]);
+    args
 }
 
 /// 產生 FFmpeg concat demuxer 清單內容（跳脫單引號以相容特殊檔名）。
@@ -510,15 +421,18 @@ where
 
     let spec = determine_target_spec(&items, color_report.needs_tonemap_to_sdr);
     let prefer_hevc = spec.codec_name == "hevc";
-    let encoder = detect_video_encoder(&config.ffmpeg_path, prefer_hevc, options.prefer_gpu);
+    let selection = detect_video_encoder_with_probe(&config.ffmpeg_path, prefer_hevc, options.prefer_gpu);
+    let encoder = selection.kind;
+    let hwaccel = selection.hwaccel;
     log(&format!(
-        "🎯 目標規格：{}x{} @ {:.2}fps（{} / {}）｜編碼器：{}",
+        "🎯 目標規格：{}x{} @ {:.2}fps（{} / {}）｜編碼器：{}｜{}",
         spec.width,
         spec.height,
         spec.fps,
         spec.codec_name,
         spec.pix_fmt,
-        encoder.label()
+        encoder.label(),
+        selection.reason
     ));
 
     let mut to_transcode = 0usize;
@@ -606,8 +520,16 @@ where
                 if need {
                     let seg = job_dir.path().join(format!("seg_{idx:04}.mp4"));
                     log(&format!("🔄 [{}/{}] 統一轉碼：{}", idx + 1, items.len(), item.path.display()));
-                    let args = build_ffmpeg_transcode_args(&item.path, &seg, &spec, encoder);
-                    run_ffmpeg(&ffmpeg, &args)?;
+                    let args = build_ffmpeg_transcode_args(&item.path, &seg, &spec, encoder, hwaccel);
+                    if let Err(err) = run_ffmpeg(&ffmpeg, &args) {
+                        if hwaccel.is_some() {
+                            log(&format!("⚠️ 硬體解碼失敗，自動改以 CPU 解碼 + {} 重試：{err}", encoder.ffmpeg_name()));
+                            let retry_args = build_ffmpeg_transcode_args(&item.path, &seg, &spec, encoder, None);
+                            run_ffmpeg(&ffmpeg, &retry_args)?;
+                        } else {
+                            return Err(err);
+                        }
+                    }
                     segment_paths.push(seg);
                     transcoded_count += 1;
                 } else {
@@ -642,7 +564,7 @@ where
         total: total_steps,
         fraction: 0.85,
     });
-    log("🎬 正在執行無損時間軸拼接...");
+    log("🎬 正在執行無損時間軸拼接（純磁碟複製，不佔用 GPU 屬正常現象）...");
     let concat_args = vec![
         "-y".to_string(),
         "-f".to_string(),
@@ -718,7 +640,9 @@ where
 }
 
 fn run_ffmpeg(ffmpeg_bin: &Path, args: &[String]) -> Result<(), String> {
-    let output = Command::new(ffmpeg_bin)
+    let mut cmd = Command::new(ffmpeg_bin);
+    apply_no_window(&mut cmd);
+    let output = cmd
         .args(args)
         .output()
         .map_err(|e| format!("啟動 ffmpeg 失敗：{e}"))?;

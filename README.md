@@ -129,8 +129,9 @@ cargo run -- clean-tmp
 - `src/sdk.rs`：`MediaSDKTest.exe` CLI 參數組裝與安全執行（含 FlowState / `-disable_flowstate` / Direction Lock 防呆）
 - `src/probe.rs`：`ffprobe` 來源解析度、幀率、編碼、色彩空間自動探測、2:1 換算與 360° 球面中繼資料檢測
 - `src/metadata.rs`：`ExifTool` 相機 EXIF / `XMP-GPano` 補寫與 `google/spatial-media` YouTube 360° 球面標籤注入
-- `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查、GPU/CPU 編碼器偵測與照片插播轉段
-- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）與 `tooltips.rs`（全功能懸停說明）
+- `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查與照片插播轉段
+- `src/merge_encoder.rs`：FFmpeg GPU 編碼器實際可用性探測（VideoToolbox / NVENC / AMF / QSV）、硬體解碼（`-hwaccel`）與速度／畫質調校參數
+- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）與 `tooltips.rs`（全功能懸停說明）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄
 - `src/pipeline.rs`：四層轉檔管線編排
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼
@@ -164,6 +165,9 @@ cargo run -- clean-tmp
 ## 更新日誌
 
 ### v0.3.0（開發中）
+- 新增 `src/merge_encoder.rs`：將 GPU 編碼器偵測升級為「實際初始化探測」（`probe_encoder_usable`），並自動搭配硬體解碼（`-hwaccel cuda` / `videotoolbox` / `qsv` / `d3d11va`）與編碼器速度／畫質調校參數（NVENC `-preset p4`、AMF `-quality speed`、QSV `-preset veryfast`、CPU `-threads 0`）；若硬體解碼在個別素材失敗，自動回退 CPU 解碼搭配 GPU 編碼重試。
+- 新增 `src/gui/monitor.rs`：背景零依賴系統資源監控，於 GUI 底部即時顯示 CPU %、RAM 使用量與 GPU 使用率／VRAM（Windows NVIDIA 顯卡透過 `nvidia-smi` 讀取）。
+- `src/merge.rs` 轉碼與探測呼叫補上 Windows `CREATE_NO_WINDOW`，避免從 GUI 執行時閃出黑框，並在日誌中明確標註無損拼接（`concat -c copy`）為純磁碟複製不佔用 GPU。
 - GUI 改採步驟卡片式直觀排版，移除介面上的 CLI 旗標字樣，並於底部加入即時進度條、目前步驟、已耗時與預估剩餘時間（ETA）。
 - `src/pipeline.rs` 與 `src/merge.rs` 新增 `run_batch_with_progress` / `run_timeline_merge_with_progress` 即時日誌與進度回報。
 - 新增 `src/gui/datetime_picker.rs`：提供起始／結束時間的日期與時間互動選取彈窗（套用後仍可手動修改）；`src/gui/dialog.rs` 支援同時選取多個素材檔案（`選多檔...`）並可於清單逐筆移除；設定頁解析度與碼率加上 `預設...` 快速選單。
