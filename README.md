@@ -11,7 +11,9 @@
   2. 每次啟動時自動清除上次異常中斷遺留的孤兒 `job_*` 資料夾。
   3. 寫入暫存前檢查目標磁碟剩餘空間，避免 8K 大檔塞滿 SSD。
 - **中文字元容錯**：子程序輸出（stdout / stderr）採 UTF-8 優先、失敗自動回退 Windows CP950（Big5）解碼。
-- **不包含專有 SDK**：請自行至 [Insta360 SDK 申請頁](https://www.insta360.com/sdk/apply) 下載 `MediaSDK` 並解壓至純英文路徑（如 `C:/Tools/Insta360MediaSDK/`）。
+- **不包含專有 SDK**：請自行至 [Insta360 SDK 申請頁](https://www.insta360.com/sdk/apply) 下載並解壓至純英文路徑（如 `C:/Tools/Insta360MediaSDK/`）。
+  - 若下載的壓縮包內含多個 zip，只需解壓 **`MediaSDK-*.zip`**（如 `MediaSDK-3.2.0-...-win64_*.zip`）。
+  - `CameraSDK-*.zip` 與 `InsMetaDataSDK-*.zip` 離線轉檔不需要，可略過；請勿將任何 SDK 檔案提交至 Git。
 
 ## 環境需求
 
