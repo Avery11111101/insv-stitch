@@ -12,6 +12,8 @@ pub struct SourceMediaInfo {
     pub equirectangular_size: Option<String>,
     pub duration_secs: Option<f64>,
     pub creation_time: Option<String>,
+    pub codec_name: Option<String>,
+    pub fps: Option<f64>,
     pub pix_fmt: Option<String>,
     pub color_space: Option<String>,
     pub color_transfer: Option<String>,
@@ -54,6 +56,20 @@ impl SourceMediaInfo {
             _ => Some(format!("{bits} {dynamic} ({cs})")),
         }
     }
+}
+
+/// 解析 `ffprobe` 的幀率分數（例如 `"30000/1001"` 或 `"30/1"`）。
+pub fn parse_r_frame_rate(raw: &str) -> Option<f64> {
+    let trimmed = raw.trim();
+    if let Some((num_s, den_s)) = trimmed.split_once('/') {
+        let num = num_s.parse::<f64>().ok()?;
+        let den = den_s.parse::<f64>().ok()?;
+        if num > 0.0 && den > 0.0 {
+            return Some(num / den);
+        }
+        return None;
+    }
+    trimmed.parse::<f64>().ok().filter(|v| *v > 0.0)
 }
 
 /// 依原始素材寬高換算 2:1 等距柱狀（equirectangular）輸出尺寸。
@@ -100,6 +116,8 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
 
     let mut width = None;
     let mut height = None;
+    let mut codec_name = None;
+    let mut fps = None;
     let mut pix_fmt = None;
     let mut color_space = None;
     let mut color_transfer = None;
@@ -108,6 +126,11 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
             if st.get("codec_type").and_then(|c| c.as_str()) == Some("video") {
                 width = st.get("width").and_then(|w| w.as_u64()).map(|n| n as u32);
                 height = st.get("height").and_then(|h| h.as_u64()).map(|n| n as u32);
+                codec_name = st.get("codec_name").and_then(|v| v.as_str()).map(String::from);
+                fps = st
+                    .get("r_frame_rate")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_r_frame_rate);
                 pix_fmt = st.get("pix_fmt").and_then(|v| v.as_str()).map(String::from);
                 color_space = st.get("color_space").and_then(|v| v.as_str()).map(String::from);
                 color_transfer = st.get("color_transfer").and_then(|v| v.as_str()).map(String::from);
@@ -142,6 +165,8 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
         equirectangular_size,
         duration_secs,
         creation_time,
+        codec_name,
+        fps,
         pix_fmt,
         color_space,
         color_transfer,
