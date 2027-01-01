@@ -391,11 +391,30 @@ pub fn build_ffmpeg_photo_to_clip_args(
     build_photo_clip_args(photo_path, output, duration_secs, spec, encoder, false)
 }
 
-/// 產生 FFmpeg concat demuxer 清單內容（跳脫單引號以相容特殊檔名）。
+/// 將路徑轉為 FFmpeg concat 清單可安全讀取的絕對路徑（去除 Windows `\\?\` 前綴，統一 `/` 並跳脫單引號）。
+fn format_concat_entry_path(path: &Path) -> String {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    };
+    let resolved = fs::canonicalize(&abs).unwrap_or(abs);
+    let raw = resolved.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .or_else(|| raw.strip_prefix(r"\\?\").map(str::to_string))
+        .unwrap_or_else(|| raw.into_owned());
+    stripped.replace('\\', "/").replace('\'', "'\\''")
+}
+
+/// 產生 FFmpeg concat demuxer 清單內容（強制轉為絕對路徑並跳脫單引號，避免相對於 `concat_list.txt` 解析失敗）。
 pub fn build_concat_list_content(segment_paths: &[PathBuf]) -> String {
     let mut out = String::new();
     for p in segment_paths {
-        let normalized = p.to_string_lossy().replace('\\', "/").replace('\'', "'\\''");
+        let normalized = format_concat_entry_path(p);
         out.push_str(&format!("file '{normalized}'\n"));
     }
     out
@@ -1002,9 +1021,13 @@ mod tests {
         let list = build_concat_list_content(&[
             PathBuf::from(r"C:\tmp\seg_0000.mp4"),
             PathBuf::from("C:/tmp/it's_clip.mp4"),
+            PathBuf::from("output/VID_20270101_123552_00_022.mp4"),
         ]);
         assert!(list.contains("file 'C:/tmp/seg_0000.mp4'"));
         assert!(list.contains("file 'C:/tmp/it'\\''s_clip.mp4'"));
+        assert!(!list.contains("file 'output/VID_20270101_123552_00_022.mp4'"));
+        assert!(!list.contains(r"\\?\"));
+        assert!(list.contains("output/VID_20270101_123552_00_022.mp4'"));
     }
 
     #[test]
