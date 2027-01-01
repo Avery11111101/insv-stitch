@@ -44,6 +44,23 @@ impl StitchType {
     }
 }
 
+/// 輸出 HDR 模式設定（實際是否可用會於執行前驗證 SDK 支援度）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum HdrMode {
+    Off,
+    /// 自動：對支援的 SDK 開啟 `-enable_10bit`（8-bit 來源由 SDK 自動降級）。
+    Auto,
+    /// 請求 Dolby Vision 匯出（需 macOS M 系列 + 支援該旗標之 SDK，否則會提示無法執行）。
+    DolbyVision,
+}
+
+impl Default for HdrMode {
+    fn default() -> Self {
+        HdrMode::Auto
+    }
+}
+
 /// 單一轉檔預設（Preset）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StitchPreset {
@@ -55,6 +72,12 @@ pub struct StitchPreset {
     pub bitrate_bps: u64,
     /// 寬度 > 4096 時建議開啟 H.265 以保留硬體編碼。
     pub enable_h265_encoder: bool,
+    /// 請求 10-bit 輸出（僅對 10-bit 來源有效，且會自動切換為 H.265）。
+    #[serde(default = "default_true")]
+    pub enable_10bit: bool,
+    /// HDR 輸出模式（執行前會驗證目前平台與 SDK 是否支援對應指令）。
+    #[serde(default)]
+    pub hdr_mode: HdrMode,
     pub enable_deflicker: bool,
     pub enable_flowstate: bool,
     /// 必須同時開啟 `enable_flowstate` 才會生效。
@@ -101,6 +124,8 @@ impl Default for StitchPreset {
             output_size: None,
             bitrate_bps: 0,
             enable_h265_encoder: true,
+            enable_10bit: true,
+            hdr_mode: HdrMode::Auto,
             enable_deflicker: true,
             enable_flowstate: true,
             enable_directionlock: true,
@@ -136,9 +161,20 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
+        let (sdk_exe_path, model_root_dir) = if cfg!(target_os = "macos") {
+            (
+                PathBuf::from("/Applications/Insta360MediaSDK/bin/MediaSDKTest"),
+                PathBuf::from("/Applications/Insta360MediaSDK/bin/models"),
+            )
+        } else {
+            (
+                PathBuf::from("C:/Tools/Insta360MediaSDK/MediaSDKTest.exe"),
+                PathBuf::from("C:/Tools/Insta360MediaSDK/models"),
+            )
+        };
         Self {
-            sdk_exe_path: PathBuf::from("C:/Tools/Insta360MediaSDK/MediaSDKTest.exe"),
-            model_root_dir: PathBuf::from("C:/Tools/Insta360MediaSDK/models"),
+            sdk_exe_path,
+            model_root_dir,
             ffprobe_path: "ffprobe".to_string(),
             ffmpeg_path: "ffmpeg".to_string(),
             exiftool_path: default_exiftool_path(),
@@ -153,12 +189,28 @@ impl Default for AppConfig {
 }
 
 fn default_temp_root() -> PathBuf {
-    if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-        if !local_app_data.is_empty() && local_app_data.is_ascii() {
-            return PathBuf::from(local_app_data).join("insv-stitch").join("tmp");
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(home) = std::env::var("HOME") {
+            if !home.is_empty() && home.is_ascii() {
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Caches")
+                    .join("insv-stitch")
+                    .join("tmp");
+            }
         }
+        return PathBuf::from("/tmp/insv-stitch-tmp");
     }
-    std::env::temp_dir().join("insv-stitch-tmp")
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            if !local_app_data.is_empty() && local_app_data.is_ascii() {
+                return PathBuf::from(local_app_data).join("insv-stitch").join("tmp");
+            }
+        }
+        std::env::temp_dir().join("insv-stitch-tmp")
+    }
 }
 
 impl AppConfig {
@@ -208,6 +260,30 @@ mod tests {
         assert_eq!(back.default_preset.name, "x5_default_mp4");
         assert!(back.default_preset.enable_flowstate);
         assert!(back.default_preset.enable_directionlock);
+        assert!(back.default_preset.enable_10bit);
+        assert_eq!(back.default_preset.hdr_mode, HdrMode::Auto);
+    }
+
+    #[test]
+    fn old_preset_json_defaults_hdr_fields() {
+        let raw = r#"{
+            "name": "legacy",
+            "output_format": "mp4",
+            "output_size": null,
+            "bitrate_bps": 0,
+            "enable_h265_encoder": true,
+            "enable_deflicker": false,
+            "enable_flowstate": true,
+            "enable_directionlock": false,
+            "stitch_type": "optflow",
+            "enable_stitchfusion": true,
+            "enable_denoise": false,
+            "enable_defringe": false,
+            "auto_level_photo": false
+        }"#;
+        let preset: StitchPreset = serde_json::from_str(raw).expect("legacy preset");
+        assert!(preset.enable_10bit);
+        assert_eq!(preset.hdr_mode, HdrMode::Auto);
     }
 
     #[test]

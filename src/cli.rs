@@ -5,6 +5,7 @@ use crate::metadata::{check_exiftool_available, resolve_spatial_media_script};
 use crate::pipeline::run_batch;
 use crate::probe::check_ffprobe_available;
 use crate::scanner::{detect_sd_camera_dirs, filter_by_time_range, is_ascii_path, scan_directory};
+use crate::sdk::probe_sdk_capabilities;
 use crate::staging::{clean_orphan_jobs, get_free_space_bytes};
 use std::env;
 use std::path::PathBuf;
@@ -125,13 +126,48 @@ fn run_scan(inputs: Vec<PathBuf>, from: Option<&str>, to: Option<&str>) -> Resul
 }
 
 fn run_doctor(cfg: &AppConfig) -> Result<(), String> {
-    println!("🩺 insv-stitch 環境健檢");
+    println!(
+        "🩺 insv-stitch 環境健檢（{} / {}）",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
     let sdk_ok = cfg.sdk_exe_path.exists();
     println!(
-        "  - MediaSDKTest.exe: {} ({})",
+        "  - MediaSDK 執行檔: {} ({})",
         if sdk_ok { "✅ 存在" } else { "⚠️ 尚未找到" },
         cfg.sdk_exe_path.display()
     );
+    if sdk_ok {
+        match probe_sdk_capabilities(&cfg.sdk_exe_path) {
+            Ok(caps) => {
+                println!(
+                    "  - SDK 指令 `-enable_10bit`: {}",
+                    if caps.supports_10bit { "✅ 支援" } else { "⚠️ 不支援（維持 8-bit）" }
+                );
+                println!(
+                    "  - SDK HDR 旗標: {}",
+                    caps.hdr_flag
+                        .as_deref()
+                        .map(|f| format!("✅ 支援 ({f})"))
+                        .unwrap_or_else(|| "ℹ️ 無獨立 HDR 旗標（由 SDK 依素材自動辨識）".to_string())
+                );
+                println!(
+                    "  - SDK Dolby Vision 旗標: {}",
+                    caps.dolby_vision_flag
+                        .as_deref()
+                        .map(|f| format!("✅ 支援 ({f})"))
+                        .unwrap_or_else(|| {
+                            if cfg!(target_os = "macos") {
+                                "⚠️ 目前 macOS SDK 未提供 Dolby Vision 指令旗標".to_string()
+                            } else {
+                                "⚠️ 無法執行（僅支援 macOS M 系列 SDK）".to_string()
+                            }
+                        })
+                );
+            }
+            Err(err) => println!("  - SDK 指令驗證: ⚠️ {err}"),
+        }
+    }
     let model_ok = cfg.model_root_dir.exists();
     println!(
         "  - models 目錄: {} ({})",

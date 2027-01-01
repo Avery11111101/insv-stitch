@@ -10,7 +10,9 @@ use crate::metadata::{
     inject_video_spatial_media, parse_size_pair, sync_photo_metadata, sync_video_camera_metadata,
 };
 use crate::probe::{probe_source_media, verify_output_media};
-use crate::sdk::{build_sdk_args, run_sdk_stitch};
+use crate::sdk::{
+    build_sdk_args, probe_sdk_capabilities, run_sdk_stitch, validate_sdk_command, SdkCapabilities,
+};
 use crate::staging::{
     clean_orphan_jobs, commit_output_file, get_free_space_bytes, new_job_id, prepare_input_path,
     JobTempDir,
@@ -43,6 +45,22 @@ pub fn run_batch(
 
     let mut state = StateStore::load_or_empty(&config.state_file_path)?;
 
+    let sdk_caps = match probe_sdk_capabilities(&config.sdk_exe_path) {
+        Ok(caps) => {
+            println!(
+                "🔍 SDK 指令能力驗證：-enable_10bit={}｜HDR 旗標={}｜Dolby Vision 旗標={}",
+                if caps.supports_10bit { "✅" } else { "⚠️ 不支援" },
+                caps.hdr_flag.as_deref().unwrap_or("無"),
+                caps.dolby_vision_flag.as_deref().unwrap_or("無"),
+            );
+            Some(caps)
+        }
+        Err(err) => {
+            eprintln!("⚠️ 無法執行 SDK 指令能力驗證（將於執行前再檢查）：{err}");
+            None
+        }
+    };
+
     for (idx, source) in sources.iter().enumerate() {
         let key = source.to_string_lossy().into_owned();
         if state.is_completed(&key) {
@@ -65,6 +83,9 @@ pub fn run_batch(
                         if let Some(ref ct) = info.creation_time {
                             print!("｜建立時間：{ct}");
                         }
+                        if let Some(ref color) = info.color_summary() {
+                            print!("｜色彩：{color}");
+                        }
                         println!();
                     }
                     if let Some(ref sz) = info.equirectangular_size {
@@ -86,7 +107,7 @@ pub fn run_batch(
                 .temp_root_dir
                 .join("job_dryrun")
                 .join(format!("output.{}", target_format.extension()));
-            let args = build_sdk_args(
+            let raw_args = build_sdk_args(
                 config,
                 preset,
                 &target_format,
@@ -94,7 +115,26 @@ pub fn run_batch(
                 source,
                 &fake_out,
             );
-            println!("   [dry-run] {} {}", config.sdk_exe_path.display(), args.join(" "));
+            let final_args = if let Some(ref caps) = sdk_caps {
+                let check = validate_sdk_command(caps, preset, &target_format, &raw_args);
+                if !check.unsupported_flags.is_empty() {
+                    eprintln!(
+                        "   ⚠️ 以下指令／旗標無法於目前 SDK 執行：{}",
+                        check.unsupported_flags.join(", ")
+                    );
+                }
+                for warn in &check.warnings {
+                    eprintln!("   ⚠️ {warn}");
+                }
+                check.effective_args
+            } else {
+                raw_args
+            };
+            println!(
+                "   [dry-run] {} {}",
+                config.sdk_exe_path.display(),
+                final_args.join(" ")
+            );
             println!("   [dry-run] 預期搬移至：{}", final_output.display());
             continue;
         }
@@ -105,6 +145,7 @@ pub fn run_batch(
             preset,
             &target_format,
             auto_size.as_deref(),
+            sdk_caps.as_ref(),
             source,
             &final_output,
             &job_id,
@@ -130,6 +171,7 @@ fn process_single_file(
     preset: &StitchPreset,
     target_format: &OutputFormat,
     resolved_output_size: Option<&str>,
+    sdk_caps: Option<&SdkCapabilities>,
     source: &Path,
     final_output: &Path,
     job_id: &str,
@@ -141,14 +183,24 @@ fn process_single_file(
         .join(format!("output.{}", target_format.extension()));
 
     println!("   輸入模式：{input_mode}");
-    run_sdk_stitch(
+    let raw_args = build_sdk_args(
         config,
         preset,
         target_format,
         resolved_output_size,
         &staged_input,
         &staged_output,
-    )?;
+    );
+    let effective_args = if let Some(caps) = sdk_caps {
+        let check = validate_sdk_command(caps, preset, target_format, &raw_args);
+        for warn in &check.warnings {
+            eprintln!("   ⚠️ {warn}");
+        }
+        check.effective_args
+    } else {
+        raw_args
+    };
+    run_sdk_stitch(config, &effective_args)?;
 
     if preset.preserve_camera_metadata {
         match target_format {
@@ -175,6 +227,9 @@ fn process_single_file(
         match verify_output_media(&config.ffprobe_path, &staged_output) {
             Ok(report) => {
                 println!("   驗證：{}", report.raw_summary);
+                if let Some(ref color) = report.color_summary {
+                    println!("   輸出色彩：{color}");
+                }
                 if let Some(secs) = report.duration_secs {
                     let est = estimate_output_bytes(preset.bitrate_bps, secs);
                     if est > 0 {

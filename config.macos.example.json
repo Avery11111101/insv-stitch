@@ -1,0 +1,31 @@
+{
+  "sdk_exe_path": "/Applications/Insta360MediaSDK/bin/MediaSDKTest",
+  "model_root_dir": "/Applications/Insta360MediaSDK/bin/models",
+  "ffprobe_path": "ffprobe",
+  "ffmpeg_path": "ffmpeg",
+  "exiftool_path": "exiftool",
+  "spatial_media_path": null,
+  "temp_root_dir": "/Users/<USERNAME>/Library/Caches/insv-stitch/tmp",
+  "output_dir": "output",
+  "state_file_path": "state.json",
+  "min_free_space_bytes": 10737418240,
+  "default_preset": {
+    "name": "x5_macos_hdr_mp4",
+    "output_format": "mp4",
+    "output_size": null,
+    "bitrate_bps": 0,
+    "enable_h265_encoder": true,
+    "enable_10bit": true,
+    "hdr_mode": "dolby_vision",
+    "enable_deflicker": true,
+    "enable_flowstate": true,
+    "enable_directionlock": true,
+    "stitch_type": "optflow",
+    "enable_stitchfusion": true,
+    "enable_denoise": false,
+    "enable_defringe": false,
+    "auto_level_photo": false,
+    "inject_spatial_media": true,
+    "preserve_camera_metadata": true
+  }
+}

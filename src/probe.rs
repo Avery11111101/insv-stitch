@@ -4,7 +4,7 @@ use crate::encoding::decode_output;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// 來源素材之規格探測結果（用於自動對齊原畫質輸出）。
+/// 來源素材之規格探測結果（用於自動對齊原畫質輸出與 HDR / 10-bit 判斷）。
 #[derive(Debug, Clone, Default)]
 pub struct SourceMediaInfo {
     pub width: Option<u32>,
@@ -12,6 +12,48 @@ pub struct SourceMediaInfo {
     pub equirectangular_size: Option<String>,
     pub duration_secs: Option<f64>,
     pub creation_time: Option<String>,
+    pub pix_fmt: Option<String>,
+    pub color_space: Option<String>,
+    pub color_transfer: Option<String>,
+}
+
+impl SourceMediaInfo {
+    /// 判斷是否為 10-bit 像素格式（如 `yuv420p10le`、`p010le`）。
+    pub fn is_10bit(&self) -> bool {
+        self.pix_fmt
+            .as_deref()
+            .map(|p| {
+                let lower = p.to_ascii_lowercase();
+                lower.contains("10le") || lower.contains("10be") || lower.contains("p010")
+            })
+            .unwrap_or(false)
+    }
+
+    /// 判斷是否具備 HDR 色彩轉移特性（HLG `arib-std-b67` 或 PQ `smpte2084`）。
+    pub fn is_hdr(&self) -> bool {
+        self.color_transfer
+            .as_deref()
+            .map(|t| {
+                let lower = t.to_ascii_lowercase();
+                lower.contains("arib-std-b67") || lower.contains("smpte2084")
+            })
+            .unwrap_or(false)
+    }
+
+    /// 產出簡潔色彩摘要（例如 `8-bit SDR (bt709)`、`10-bit HDR (bt2020 / arib-std-b67)`）。
+    pub fn color_summary(&self) -> Option<String> {
+        let bits = if self.is_10bit() { "10-bit" } else { "8-bit" };
+        let dynamic = if self.is_hdr() { "HDR" } else { "SDR" };
+        let cs = self.color_space.as_deref().unwrap_or("unknown");
+        let tr = self.color_transfer.as_deref();
+        if self.pix_fmt.is_none() && self.color_space.is_none() && tr.is_none() {
+            return None;
+        }
+        match tr {
+            Some(t) if t != cs => Some(format!("{bits} {dynamic} ({cs} / {t})")),
+            _ => Some(format!("{bits} {dynamic} ({cs})")),
+        }
+    }
 }
 
 /// 依原始素材寬高換算 2:1 等距柱狀（equirectangular）輸出尺寸。
@@ -58,11 +100,17 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
 
     let mut width = None;
     let mut height = None;
+    let mut pix_fmt = None;
+    let mut color_space = None;
+    let mut color_transfer = None;
     if let Some(streams) = val.get("streams").and_then(|s| s.as_array()) {
         for st in streams {
             if st.get("codec_type").and_then(|c| c.as_str()) == Some("video") {
                 width = st.get("width").and_then(|w| w.as_u64()).map(|n| n as u32);
                 height = st.get("height").and_then(|h| h.as_u64()).map(|n| n as u32);
+                pix_fmt = st.get("pix_fmt").and_then(|v| v.as_str()).map(String::from);
+                color_space = st.get("color_space").and_then(|v| v.as_str()).map(String::from);
+                color_transfer = st.get("color_transfer").and_then(|v| v.as_str()).map(String::from);
                 if width.is_some() && height.is_some() {
                     break;
                 }
@@ -94,6 +142,9 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
         equirectangular_size,
         duration_secs,
         creation_time,
+        pix_fmt,
+        color_space,
+        color_transfer,
     })
 }
 
@@ -102,6 +153,7 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
 pub struct ProbeReport {
     pub has_spherical_metadata: bool,
     pub duration_secs: Option<f64>,
+    pub color_summary: Option<String>,
     pub raw_summary: String,
 }
 
@@ -246,19 +298,32 @@ pub fn verify_output_media(ffprobe_bin: &str, media_path: &Path) -> Result<Probe
         || lower.contains("spherical")
         || lower.contains("projection");
 
-    let duration_secs = serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| {
-            v.get("format")?
-                .get("duration")?
-                .as_str()?
-                .parse::<f64>()
-                .ok()
-        });
+    let parsed = serde_json::from_str::<serde_json::Value>(&raw).ok();
+    let duration_secs = parsed.as_ref().and_then(|v| {
+        v.get("format")?
+            .get("duration")?
+            .as_str()?
+            .parse::<f64>()
+            .ok()
+    });
+    let color_summary = parsed.as_ref().and_then(|v| {
+        let streams = v.get("streams")?.as_array()?;
+        let st = streams
+            .iter()
+            .find(|s| s.get("codec_type").and_then(|c| c.as_str()) == Some("video"))?;
+        let info = SourceMediaInfo {
+            pix_fmt: st.get("pix_fmt").and_then(|x| x.as_str()).map(String::from),
+            color_space: st.get("color_space").and_then(|x| x.as_str()).map(String::from),
+            color_transfer: st.get("color_transfer").and_then(|x| x.as_str()).map(String::from),
+            ..Default::default()
+        };
+        info.color_summary()
+    });
 
     Ok(ProbeReport {
         has_spherical_metadata: has_spherical,
         duration_secs,
+        color_summary,
         raw_summary: if has_spherical {
             "已偵測到 360° 球面空間媒體資訊".to_string()
         } else {
@@ -286,5 +351,31 @@ mod tests {
             Some("11904x5952".to_string())
         );
         assert_eq!(compute_equirectangular_size(0, 0), None);
+    }
+
+    #[test]
+    fn detects_10bit_and_hdr_color_info() {
+        let sdr = SourceMediaInfo {
+            pix_fmt: Some("yuvj420p".to_string()),
+            color_space: Some("bt709".to_string()),
+            color_transfer: Some("bt709".to_string()),
+            ..Default::default()
+        };
+        assert!(!sdr.is_10bit());
+        assert!(!sdr.is_hdr());
+        assert_eq!(sdr.color_summary().as_deref(), Some("8-bit SDR (bt709)"));
+
+        let hlg = SourceMediaInfo {
+            pix_fmt: Some("yuv420p10le".to_string()),
+            color_space: Some("bt2020nc".to_string()),
+            color_transfer: Some("arib-std-b67".to_string()),
+            ..Default::default()
+        };
+        assert!(hlg.is_10bit());
+        assert!(hlg.is_hdr());
+        assert_eq!(
+            hlg.color_summary().as_deref(),
+            Some("10-bit HDR (bt2020nc / arib-std-b67)")
+        );
     }
 }

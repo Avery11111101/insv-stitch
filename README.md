@@ -21,12 +21,17 @@
 
 ## 環境需求
 
-- Windows 10 / 11（建議搭配獨立顯示卡）
-- Rust 工具鏈（`stable-x86_64-pc-windows-gnu`）
-- `ffprobe` / `ffmpeg`（已加入系統 `PATH` 或於 `config.json` 指定；支援自動探測 WinGet 安裝目錄）
+- Windows 10 / 11（建議搭配獨立顯示卡）或 macOS（Apple Silicon M 系列可搭配 `config.macos.example.json`）
+- Rust 工具鏈（Windows：`stable-x86_64-pc-windows-gnu`；macOS：`stable-aarch64-apple-darwin`）
+- `ffprobe` / `ffmpeg`（已加入系統 `PATH` 或於 `config.json` 指定；Windows 支援自動探測 WinGet 安裝目錄）
 - `ExifTool`（建議安裝；支援自動探測 `PATH` 與 `%LOCALAPPDATA%\Programs\ExifTool\ExifTool.exe`）
 - Python 3 + `google/spatial-media`（放置於 `tools/spatial-media/` 或安裝為 `spatialmedia` 套件，詳見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
-- Insta360 `MediaSDK`（含 `MediaSDKTest.exe` 與 `models/`，須置於純英文路徑）
+- Insta360 `MediaSDK`（Windows：`MediaSDKTest.exe`；macOS：`MediaSDKTest`，含 `models/`，須置於純英文路徑）
+
+### HDR / 10-bit / Dolby Vision 說明
+- 預設開啟 `enable_10bit: true` 與 `hdr_mode: "auto"`，執行時會自動傳入 `-enable_10bit` 並改用 H.265（僅在來源為 10-bit 時生效；8-bit 來源由 SDK 自動降級）。
+- 執行 `doctor` 與 `stitch`（含 `--dry-run`）時，工具會先執行 `MediaSDKTest -help` **自動驗證該指令旗標是否真的可執行**；若本機平台或 SDK 不支援（例如在 Windows 要求 `hdr_mode: "dolby_vision"`），會明確提醒無法執行並自動略過不支援的旗標。
+- macOS 使用者可參考 `config.macos.example.json` 複製為 `config.json`。
 
 > **Windows GNU 連結器提醒**：若專案所在路徑包含中文字元，預設 GNU `ld` 無法寫入 `target/` 輸出檔。建置前請指定純英文 `CARGO_TARGET_DIR`，例如：
 >
@@ -81,6 +86,9 @@ cargo run -- clean-tmp
 ## 更新日誌
 
 ### v0.2.0（開發中）
+- 新增跨平台 macOS 支援（`config.macos.example.json` 與 macOS 預設路徑）與 `hdr_mode` / `enable_10bit` 設定。
+- 新增 `MediaSDKTest -help` 執行前指令能力驗證：於 `doctor`、`stitch --dry-run` 與正式轉檔時自動檢查 `-enable_10bit`、HDR 與 Dolby Vision 旗標是否可執行，不支援時明確提示並安全略過。
+- `ffprobe` 探測與驗證新增色彩空間與位元深度摘要（例如 `8-bit SDR (bt709)`、`10-bit HDR (bt2020nc / arib-std-b67)`）。
 - 新增 `THIRD_PARTY_NOTICES.md` 記錄 `google/spatial-media` Apache 2.0 授權聲明。
 - 修正 `src/sdk.rs`：關閉 FlowState 時明確傳入 `-disable_flowstate`（對齊 MediaSDK 3.2.0）。
 - 支援 `output_size: null` 自動依原素材解析度換算 2:1 全景輸出尺寸，並自動依副檔名輸出 `.jpg` / `.mp4`。
