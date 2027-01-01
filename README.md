@@ -6,6 +6,10 @@
 
 - **SD 卡直讀免複製**：`DCIM\Camera01` 為純 ASCII 路徑，直接讓 `MediaSDKTest.exe` 唯讀原始 `.insv` / `.insp`。
 - **純 ASCII 暫存隔離**：輸出寫入純英文暫存目錄（避免中文路徑問題），完成且確認檔案大小 > 0 後，以同磁碟機 `std::fs::rename` 瞬間搬回中文專案目錄。
+- **依原畫質自動對齊輸出（一對一）**：`output_size` 設為 `null` 時，自動以 `ffprobe` 探測每支素材的原始解析度並換算對應的 2:1 全景尺寸（避免 `MediaSDKTest.exe` 預設降為 `1920x960`）；`-bitrate` 預設 `0` 跟隨原片碼率。
+- **中繼資料與 YouTube 360° 標籤**：
+  - 影片（`.mp4`）：透過 `ExifTool` 保留建立時間與可用相機資訊，並以 Apache 2.0 授權的 `google/spatial-media` 注入 YouTube 360° 球面標籤（僅 Spherical）。
+  - 照片（`.jpg`）：透過 `ExifTool` 複製原始 `.insp` 的相機型號、光圈、快門、ISO、建立時間與 GPS，並寫入 `XMP-GPano` 等距柱狀全景標籤。
 - **三層暫存清理**：
   1. 單檔結束或失敗時透過 Rust `Drop`（RAII）立即刪除該筆 `job_*` 暫存目錄。
   2. 每次啟動時自動清除上次異常中斷遺留的孤兒 `job_*` 資料夾。
@@ -19,7 +23,9 @@
 
 - Windows 10 / 11（建議搭配獨立顯示卡）
 - Rust 工具鏈（`stable-x86_64-pc-windows-gnu`）
-- `ffprobe` / `ffmpeg`（已加入系統 `PATH` 或於 `config.json` 指定）
+- `ffprobe` / `ffmpeg`（已加入系統 `PATH` 或於 `config.json` 指定；支援自動探測 WinGet 安裝目錄）
+- `ExifTool`（建議安裝；支援自動探測 `PATH` 與 `%LOCALAPPDATA%\Programs\ExifTool\ExifTool.exe`）
+- Python 3 + `google/spatial-media`（放置於 `tools/spatial-media/` 或安裝為 `spatialmedia` 套件，詳見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)）
 - Insta360 `MediaSDK`（含 `MediaSDKTest.exe` 與 `models/`，須置於純英文路徑）
 
 > **Windows GNU 連結器提醒**：若專案所在路徑包含中文字元，預設 GNU `ld` 無法寫入 `target/` 輸出檔。建置前請指定純英文 `CARGO_TARGET_DIR`，例如：
@@ -45,8 +51,10 @@ cargo run -- scan --input "E:\DCIM\Camera01"
 # 4. 預覽轉檔命令（不實際執行 MediaSDK）
 cargo run -- stitch --dry-run
 
-# 5. 正式執行轉檔
+# 5. 正式執行轉檔（支援多檔 --input 與時間段篩選 --from / --to）
 cargo run -- stitch --input "E:\DCIM\Camera01"
+cargo run -- stitch --input "C:\path\IMG_001.insp" --input "C:\path\VID_001.insv"
+cargo run -- stitch --input "E:\DCIM\Camera01" --from "2027-01-01 13:00" --to "2027-01-01 15:00"
 
 # 6. 手動清理孤兒暫存資料夾
 cargo run -- clean-tmp
@@ -59,13 +67,25 @@ cargo run -- clean-tmp
 - `src/config.rs`：設定檔與 13 項保留 Studio 功能預設（已排除底部 Logo）
 - `src/scanner.rs`：素材掃描與 SD 卡 `DCIM\Camera01` 自動偵測
 - `src/staging.rs`：RAII `JobTempDir`、孤兒清掃、直讀/`hard_link`、同碟 `rename` 與空間檢查
-- `src/sdk.rs`：`MediaSDKTest.exe` CLI 參數組裝與安全執行（含 FlowState / Direction Lock 防呆）
-- `src/probe.rs`：`ffprobe` 輸出與 360° 球面空間媒體中繼資料檢測
+- `src/sdk.rs`：`MediaSDKTest.exe` CLI 參數組裝與安全執行（含 FlowState / `-disable_flowstate` / Direction Lock 防呆）
+- `src/probe.rs`：`ffprobe` 來源解析度自動探測、2:1 換算與 360° 球面空間媒體中繼資料檢測
+- `src/metadata.rs`：`ExifTool` 相機 EXIF / `XMP-GPano` 補寫與 `google/spatial-media` YouTube 360° 球面標籤注入
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄
 - `src/pipeline.rs`：四層轉檔管線編排
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼
 
+## 第三方授權聲明
+
+本專案整合之開源元件與授權條款（包含 `google/spatial-media` 之 Apache License 2.0 聲明）請見 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
 ## 更新日誌
+
+### v0.2.0（開發中）
+- 新增 `THIRD_PARTY_NOTICES.md` 記錄 `google/spatial-media` Apache 2.0 授權聲明。
+- 修正 `src/sdk.rs`：關閉 FlowState 時明確傳入 `-disable_flowstate`（對齊 MediaSDK 3.2.0）。
+- 支援 `output_size: null` 自動依原素材解析度換算 2:1 全景輸出尺寸，並自動依副檔名輸出 `.jpg` / `.mp4`。
+- 支援重複指定多個 `--input` 與依檔名時間戳之 `--from` / `--to` 時間段篩選。
+- 新增 `src/metadata.rs`：整合 `ExifTool` 保留相機資訊與照片 `XMP-GPano`，以及 `google/spatial-media` 注入 YouTube 360° 球面標籤。
 
 ### v0.1.0（雛形）
 - 建立模組化 Rust 專案骨架與 `config.example.json`。

@@ -141,7 +141,8 @@ pub fn inject_video_spatial_media(config: &AppConfig, mp4_path: &Path) -> Result
     let tmp_injected = parent.join("output_spatial.mp4");
 
     let script = resolve_spatial_media_script(config.spatial_media_path.as_deref());
-    let mut cmd = Command::new("python");
+    let python_bin = resolve_tool_path("python");
+    let mut cmd = Command::new(&python_bin);
     let source_label = if let Some(ref script_path) = script {
         if let Some(pkg_root) = script_path.parent().and_then(|p| p.parent()) {
             let abs_root = fs::canonicalize(pkg_root).unwrap_or_else(|_| pkg_root.to_path_buf());

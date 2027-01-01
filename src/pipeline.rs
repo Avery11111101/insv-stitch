@@ -170,32 +170,40 @@ fn process_single_file(
         }
     }
 
-    if *target_format == OutputFormat::Mp4 && preset.inject_spatial_media {
-        match inject_video_spatial_media(config, &staged_output) {
-            Ok(msg) => println!("   ✅ {msg}"),
-            Err(err) => eprintln!("   ⚠️ YouTube 球面標籤注入警告：{err}"),
-        }
-    }
-
-    let spherical = match verify_output_media(&config.ffprobe_path, &staged_output) {
-        Ok(report) => {
-            println!("   驗證：{}", report.raw_summary);
-            if let Some(secs) = report.duration_secs {
-                let est = estimate_output_bytes(preset.bitrate_bps, secs);
-                if est > 0 {
-                    let est_mb = est as f64 / (1024.0 * 1024.0);
-                    println!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB");
-                } else {
-                    println!("   時長：{secs:.1} 秒");
+    let mut spherical = None;
+    if *target_format == OutputFormat::Mp4 {
+        match verify_output_media(&config.ffprobe_path, &staged_output) {
+            Ok(report) => {
+                println!("   驗證：{}", report.raw_summary);
+                if let Some(secs) = report.duration_secs {
+                    let est = estimate_output_bytes(preset.bitrate_bps, secs);
+                    if est > 0 {
+                        let est_mb = est as f64 / (1024.0 * 1024.0);
+                        println!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB");
+                    } else {
+                        println!("   時長：{secs:.1} 秒");
+                    }
                 }
+                spherical = Some(report.has_spherical_metadata);
             }
-            Some(report.has_spherical_metadata)
+            Err(err) => {
+                eprintln!("   ⚠️ ffprobe 驗證警告：{err}");
+            }
         }
-        Err(err) => {
-            eprintln!("   ⚠️ ffprobe 驗證警告：{err}");
-            None
+
+        // 若 SDK 輸出缺少 360° 球面標籤，才呼叫 google/spatial-media 補寫（僅 Spherical）。
+        if preset.inject_spatial_media && spherical != Some(true) {
+            match inject_video_spatial_media(config, &staged_output) {
+                Ok(msg) => {
+                    println!("   ✅ {msg}");
+                    spherical = Some(true);
+                }
+                Err(err) => eprintln!("   ⚠️ YouTube 球面標籤注入警告：{err}"),
+            }
         }
-    };
+    } else if preset.preserve_camera_metadata {
+        spherical = Some(true);
+    }
 
     let move_mode = commit_output_file(&staged_output, final_output)?;
     println!("   回寫模式：{move_mode}");
