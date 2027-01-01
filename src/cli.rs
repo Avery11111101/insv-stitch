@@ -343,10 +343,17 @@ fn run_doctor(cfg: &AppConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn app_version() -> &'static str {
+    match option_env!("APP_VERSION") {
+        Some(v) if !v.is_empty() => v,
+        _ => env!("CARGO_PKG_VERSION"),
+    }
+}
+
 fn print_usage() {
     println!(
         "insv-stitch {} — Insta360 自動拼接單一 MP4 工具",
-        env!("CARGO_PKG_VERSION")
+        app_version()
     );
     println!();
     println!("用法：");

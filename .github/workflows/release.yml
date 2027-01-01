@@ -113,6 +113,14 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Apply version from Git tag
+        shell: bash
+        env:
+          BUILD_VERSION: ${{ needs.prepare.outputs.tag_name }}
+        run: |
+          echo "設定建置版本號為：${BUILD_VERSION}"
+          echo "APP_VERSION=${BUILD_VERSION}" >> "$GITHUB_ENV"
+
       - name: Run unit tests
         run: cargo test --locked ${{ matrix.cargo_flags }}
 
