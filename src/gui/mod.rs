@@ -3,9 +3,12 @@
 //! 保留完整 CLI 能力：不帶參數或執行 `insv-stitch gui` 時啟動視窗，
 //! 其餘子指令（`doctor`、`scan`、`stitch`、`merge`、`clean-tmp`）仍可直接於終端機執行。
 
+mod dialog;
+mod tooltips;
 mod views_ops;
 
 use crate::config::AppConfig;
+use dialog::{pick_path, PickerKind, PickerTarget};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
@@ -23,6 +26,7 @@ pub(crate) enum WorkerMessage {
     Log(String),
     DoctorLines(Vec<String>),
     ScannedFiles(Vec<PathBuf>),
+    PathPicked(PickerTarget, PathBuf),
     Finished(Result<String, String>),
 }
 
@@ -125,14 +129,54 @@ impl InsvStitchApp {
         });
     }
 
+    pub(crate) fn spawn_picker(&mut self, target: PickerTarget, kind: PickerKind) {
+        if self.busy {
+            self.logs.push("⚠️ 目前仍有任務執行中，請稍候完成。".to_string());
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.rx = Some(rx);
+        self.busy = true;
+        thread::spawn(move || {
+            let result = match pick_path(&kind) {
+                Some(path) => {
+                    let msg = format!("已選取路徑：{}", path.display());
+                    let _ = tx.send(WorkerMessage::PathPicked(target, path));
+                    Ok(msg)
+                }
+                None => Ok("已取消選取路徑".to_string()),
+            };
+            let _ = tx.send(WorkerMessage::Finished(result));
+        });
+    }
+
+    fn apply_picked_path(&mut self, target: PickerTarget, path: PathBuf) {
+        let text = path.to_string_lossy().into_owned();
+        match target {
+            PickerTarget::ScanSource => self.scan_input = text,
+            PickerTarget::MergeInputDir => self.merge_input_dir = text,
+            PickerTarget::MergeOutputFile => self.merge_output_path = text,
+            PickerTarget::SdkExePath => self.config.sdk_exe_path = path,
+            PickerTarget::ModelRootDir => self.config.model_root_dir = path,
+            PickerTarget::TempRootDir => self.config.temp_root_dir = path,
+            PickerTarget::OutputDir => self.config.output_dir = path,
+            PickerTarget::FfprobePath => self.config.ffprobe_path = text,
+            PickerTarget::FfmpegPath => self.config.ffmpeg_path = text,
+            PickerTarget::ExiftoolPath => self.config.exiftool_path = text,
+            PickerTarget::SpatialMediaPath => self.spatial_media_text = text,
+        }
+    }
+
     fn poll_worker(&mut self) {
         let mut done = false;
+        let mut picked = Vec::new();
         if let Some(ref rx) = self.rx {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
                     WorkerMessage::Log(line) => self.logs.push(line),
                     WorkerMessage::DoctorLines(lines) => self.doctor_lines = lines,
                     WorkerMessage::ScannedFiles(files) => self.scanned_files = files,
+                    WorkerMessage::PathPicked(target, path) => picked.push((target, path)),
                     WorkerMessage::Finished(res) => {
                         match res {
                             Ok(summary) => self.logs.push(format!("✅ {summary}")),
@@ -142,6 +186,9 @@ impl InsvStitchApp {
                     }
                 }
             }
+        }
+        for (target, path) in picked {
+            self.apply_picked_path(target, path);
         }
         if done {
             self.busy = false;
