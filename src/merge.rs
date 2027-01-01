@@ -10,6 +10,7 @@
 use crate::config::AppConfig;
 use crate::encoding::decode_output;
 use crate::metadata::inject_video_spatial_media;
+use crate::pipeline::ProgressUpdate;
 use crate::probe::{probe_source_media, resolve_tool_path, verify_output_media, SourceMediaInfo};
 use crate::scanner::parse_filename_timestamp;
 use crate::staging::{commit_output_file, new_job_id, JobTempDir};
@@ -442,11 +443,32 @@ pub fn build_concat_list_content(segment_paths: &[PathBuf]) -> String {
 pub fn run_timeline_merge<F>(
     config: &AppConfig,
     options: &MergeOptions,
-    mut log: F,
+    log: F,
 ) -> Result<MergeReport, String>
 where
     F: FnMut(&str),
 {
+    run_timeline_merge_with_progress(config, options, log, |_| {})
+}
+
+/// 執行完整時間軸合併管線，並即時回報進度（供 GUI 進度條與 ETA 使用）。
+pub fn run_timeline_merge_with_progress<F, FProg>(
+    config: &AppConfig,
+    options: &MergeOptions,
+    mut log: F,
+    mut on_progress: FProg,
+) -> Result<MergeReport, String>
+where
+    F: FnMut(&str),
+    FProg: FnMut(ProgressUpdate),
+{
+    on_progress(ProgressUpdate {
+        stage: "掃描時間軸素材".to_string(),
+        current_item: String::new(),
+        completed: 0,
+        total: 0,
+        fraction: 0.0,
+    });
     let mut items = collect_timeline_items(&options.input_dir, options.include_photos)?;
     if items.is_empty() {
         return Err(format!(
@@ -461,10 +483,20 @@ where
         .filter(|i| i.kind == TimelineItemKind::Video)
         .count();
     let photo_count = items.len() - video_count;
+    let total_steps = items.len() + 2; // 每個素材處理 + 無損拼接 + 驗證/補寫標籤
 
     // 探測每支影片的解析度、幀率、編碼與 HDR/SDR 資訊
-    for item in &mut items {
+    let item_count = items.len();
+    for (idx, item) in items.iter_mut().enumerate() {
         if item.kind == TimelineItemKind::Video {
+            let name = item.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            on_progress(ProgressUpdate {
+                stage: format!("分析素材規格 ({}/{item_count})", idx + 1),
+                current_item: name,
+                completed: 0,
+                total: total_steps,
+                fraction: 0.05 * ((idx + 1) as f32 / item_count as f32),
+            });
             if let Ok(info) = probe_source_media(&config.ffprobe_path, &item.path) {
                 item.media_info = Some(info);
             }
@@ -542,6 +574,14 @@ where
     let mut transcoded_count = 0usize;
 
     for (idx, item) in items.iter().enumerate() {
+        let name = item.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        on_progress(ProgressUpdate {
+            stage: format!("準備分段素材 ({}/{})", idx + 1, items.len()),
+            current_item: name.clone(),
+            completed: idx,
+            total: total_steps,
+            fraction: 0.05 + 0.75 * (idx as f32 / items.len().max(1) as f32),
+        });
         match item.kind {
             TimelineItemKind::Photo => {
                 let seg = job_dir.path().join(format!("seg_{idx:04}.mp4"));
@@ -575,6 +615,13 @@ where
                 }
             }
         }
+        on_progress(ProgressUpdate {
+            stage: format!("已完成分段 ({}/{})", idx + 1, items.len()),
+            current_item: name,
+            completed: idx + 1,
+            total: total_steps,
+            fraction: 0.05 + 0.75 * ((idx + 1) as f32 / items.len().max(1) as f32),
+        });
     }
 
     let concat_list = job_dir.path().join("concat_list.txt");
@@ -583,6 +630,18 @@ where
         .map_err(|e| format!("無法寫入 concat 清單：{e}"))?;
 
     let staged_merged = job_dir.path().join("merged.mp4");
+    on_progress(ProgressUpdate {
+        stage: "無損時間軸拼接中".to_string(),
+        current_item: options
+            .output_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        completed: items.len(),
+        total: total_steps,
+        fraction: 0.85,
+    });
     log("🎬 正在執行無損時間軸拼接...");
     let concat_args = vec![
         "-y".to_string(),
@@ -600,6 +659,18 @@ where
     ];
     run_ffmpeg(&ffmpeg, &concat_args)?;
 
+    on_progress(ProgressUpdate {
+        stage: "驗證與補寫 360° 球面標籤".to_string(),
+        current_item: options
+            .output_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        completed: items.len() + 1,
+        total: total_steps,
+        fraction: 0.94,
+    });
     let mut spherical = None;
     if let Ok(report) = verify_output_media(&config.ffprobe_path, &staged_merged) {
         spherical = Some(report.has_spherical_metadata);
@@ -617,6 +688,18 @@ where
     }
 
     let move_mode = commit_output_file(&staged_merged, &options.output_path)?;
+    on_progress(ProgressUpdate {
+        stage: "合併完成".to_string(),
+        current_item: options
+            .output_path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
+        completed: total_steps,
+        total: total_steps,
+        fraction: 1.0,
+    });
     log(&format!(
         "✅ 合併完成（{move_mode}）：{}",
         options.output_path.display()

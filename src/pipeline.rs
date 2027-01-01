@@ -20,6 +20,16 @@ use crate::staging::{
 use crate::state::StateStore;
 use std::path::{Path, PathBuf};
 
+/// 即時進度回報資訊（供 GUI 進度條與預估剩餘時間使用）。
+#[derive(Debug, Clone)]
+pub struct ProgressUpdate {
+    pub stage: String,
+    pub current_item: String,
+    pub completed: usize,
+    pub total: usize,
+    pub fraction: f32,
+}
+
 /// 執行批次轉檔任務（支援 `dry_run` 預覽命令列而不實際轉檔）。
 pub fn run_batch(
     config: &AppConfig,
@@ -27,14 +37,46 @@ pub fn run_batch(
     sources: &[PathBuf],
     dry_run: bool,
 ) -> Result<(), String> {
+    run_batch_with_progress(
+        config,
+        preset,
+        sources,
+        dry_run,
+        |line| println!("{line}"),
+        |_| {},
+    )
+}
+
+/// 執行批次轉檔任務，並即時回報日誌與進度。
+pub fn run_batch_with_progress<FLog, FProg>(
+    config: &AppConfig,
+    preset: &StitchPreset,
+    sources: &[PathBuf],
+    dry_run: bool,
+    mut on_log: FLog,
+    mut on_progress: FProg,
+) -> Result<(), String>
+where
+    FLog: FnMut(&str),
+    FProg: FnMut(ProgressUpdate),
+{
+    let total = sources.len();
+    on_progress(ProgressUpdate {
+        stage: "檢查環境與暫存".to_string(),
+        current_item: String::new(),
+        completed: 0,
+        total,
+        fraction: 0.0,
+    });
+
     let cleaned = clean_orphan_jobs(&config.temp_root_dir)?;
     if cleaned > 0 {
-        println!("🧹 啟動時已清除 {cleaned} 個孤兒暫存資料夾。");
+        on_log(&format!("🧹 啟動時已清除 {cleaned} 個孤兒暫存資料夾。"));
     }
 
     if let Some(free) = get_free_space_bytes(&config.temp_root_dir) {
         let free_gb = free as f64 / (1024.0 * 1024.0 * 1024.0);
-        println!("💾 暫存磁碟可用空間：{free_gb:.1} GiB");
+        on_log(&format!("💾 暫存磁碟可用空間：{free_gb:.1} GiB"));
         if !dry_run && free < config.min_free_space_bytes {
             let need_gb = config.min_free_space_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
             return Err(format!(
@@ -47,54 +89,78 @@ pub fn run_batch(
 
     let sdk_caps = match probe_sdk_capabilities(&config.sdk_exe_path) {
         Ok(caps) => {
-            println!(
+            on_log(&format!(
                 "🔍 SDK 指令能力驗證：-enable_10bit={}｜HDR 旗標={}｜Dolby Vision 旗標={}",
                 if caps.supports_10bit { "✅" } else { "⚠️ 不支援" },
                 caps.hdr_flag.as_deref().unwrap_or("無"),
                 caps.dolby_vision_flag.as_deref().unwrap_or("無"),
-            );
+            ));
             Some(caps)
         }
         Err(err) => {
-            eprintln!("⚠️ 無法執行 SDK 指令能力驗證（將於執行前再檢查）：{err}");
+            on_log(&format!("⚠️ 無法執行 SDK 指令能力驗證（將於執行前再檢查）：{err}"));
             None
         }
     };
 
     for (idx, source) in sources.iter().enumerate() {
+        let file_name = source
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
         let key = source.to_string_lossy().into_owned();
         if state.is_completed(&key) {
-            println!("⏭️ 略過已完成：{}", source.display());
+            on_log(&format!("⏭️ 略過已完成：{}", source.display()));
+            let done = idx + 1;
+            on_progress(ProgressUpdate {
+                stage: format!("略過已完成 ({done}/{total})"),
+                current_item: file_name,
+                completed: done,
+                total,
+                fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
+            });
             continue;
         }
 
         let target_format = target_format_for_source(source, &preset.output_format);
         let final_output = build_final_output_path(&config.output_dir, source, &target_format);
-        println!("▶️ [{}/{}] 處理：{}", idx + 1, sources.len(), source.display());
+        on_log(&format!("▶️ [{}/{}] 處理：{}", idx + 1, total, source.display()));
+        on_progress(ProgressUpdate {
+            stage: if dry_run {
+                format!("預覽分析中 ({}/{total})", idx + 1)
+            } else {
+                format!("拼接轉檔中 ({}/{total})", idx + 1)
+            },
+            current_item: file_name.clone(),
+            completed: idx,
+            total,
+            fraction: if total > 0 { idx as f32 / total as f32 } else { 0.0 },
+        });
 
         let auto_size = if preset.output_size.is_none() {
             match probe_source_media(&config.ffprobe_path, source) {
                 Ok(info) => {
                     if let (Some(w), Some(h)) = (info.width, info.height) {
-                        print!("   原始解析度：{w}x{h}");
+                        let mut line = format!("   原始解析度：{w}x{h}");
                         if let Some(secs) = info.duration_secs {
-                            print!("｜時長：{secs:.2} 秒");
+                            line.push_str(&format!("｜時長：{secs:.2} 秒"));
                         }
                         if let Some(ref ct) = info.creation_time {
-                            print!("｜建立時間：{ct}");
+                            line.push_str(&format!("｜建立時間：{ct}"));
                         }
                         if let Some(ref color) = info.color_summary() {
-                            print!("｜色彩：{color}");
+                            line.push_str(&format!("｜色彩：{color}"));
                         }
-                        println!();
+                        on_log(&line);
                     }
                     if let Some(ref sz) = info.equirectangular_size {
-                        println!("   自動偵測原畫質對應全景尺寸：{sz}");
+                        on_log(&format!("   自動偵測原畫質對應全景尺寸：{sz}"));
                     }
                     info.equirectangular_size
                 }
                 Err(err) => {
-                    eprintln!("   ⚠️ 無法自動探測原素材尺寸，改用 SDK 預設：{err}");
+                    on_log(&format!("   ⚠️ 無法自動探測原素材尺寸，改用 SDK 預設：{err}"));
                     None
                 }
             }
@@ -118,24 +184,32 @@ pub fn run_batch(
             let final_args = if let Some(ref caps) = sdk_caps {
                 let check = validate_sdk_command(caps, preset, &target_format, &raw_args);
                 if !check.unsupported_flags.is_empty() {
-                    eprintln!(
+                    on_log(&format!(
                         "   ⚠️ 以下指令／旗標無法於目前 SDK 執行：{}",
                         check.unsupported_flags.join(", ")
-                    );
+                    ));
                 }
                 for warn in &check.warnings {
-                    eprintln!("   ⚠️ {warn}");
+                    on_log(&format!("   ⚠️ {warn}"));
                 }
                 check.effective_args
             } else {
                 raw_args
             };
-            println!(
-                "   [dry-run] {} {}",
+            on_log(&format!(
+                "   [模擬預覽] {} {}",
                 config.sdk_exe_path.display(),
                 final_args.join(" ")
-            );
-            println!("   [dry-run] 預期搬移至：{}", final_output.display());
+            ));
+            on_log(&format!("   [模擬預覽] 預期搬移至：{}", final_output.display()));
+            let done = idx + 1;
+            on_progress(ProgressUpdate {
+                stage: format!("預覽分析完成 ({done}/{total})"),
+                current_item: file_name,
+                completed: done,
+                total,
+                fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
+            });
             continue;
         }
 
@@ -149,24 +223,38 @@ pub fn run_batch(
             source,
             &final_output,
             &job_id,
+            &mut on_log,
         );
         match result {
             Ok(spherical) => {
-                println!("✅ 完成：{}", final_output.display());
+                on_log(&format!("✅ 完成：{}", final_output.display()));
                 state.mark_completed(&key, &final_output, spherical);
             }
             Err(err) => {
-                eprintln!("❌ 失敗：{} -> {err}", source.display());
+                on_log(&format!("❌ 失敗：{} -> {err}", source.display()));
                 state.mark_failed(&key, &final_output, err);
             }
         }
         state.save(&config.state_file_path)?;
+
+        let done = idx + 1;
+        on_progress(ProgressUpdate {
+            stage: if done < total {
+                format!("已完成 {done}/{total}")
+            } else {
+                "全部處理完成".to_string()
+            },
+            current_item: file_name,
+            completed: done,
+            total,
+            fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
+        });
     }
 
     Ok(())
 }
 
-fn process_single_file(
+fn process_single_file<FLog: FnMut(&str)>(
     config: &AppConfig,
     preset: &StitchPreset,
     target_format: &OutputFormat,
@@ -175,6 +263,7 @@ fn process_single_file(
     source: &Path,
     final_output: &Path,
     job_id: &str,
+    on_log: &mut FLog,
 ) -> Result<Option<bool>, String> {
     let job_dir = JobTempDir::create(&config.temp_root_dir, job_id)?;
     let (staged_input, input_mode) = prepare_input_path(source, job_dir.path())?;
@@ -182,7 +271,7 @@ fn process_single_file(
         .path()
         .join(format!("output.{}", target_format.extension()));
 
-    println!("   輸入模式：{input_mode}");
+    on_log(&format!("   輸入模式：{input_mode}"));
     let raw_args = build_sdk_args(
         config,
         preset,
@@ -194,7 +283,7 @@ fn process_single_file(
     let effective_args = if let Some(caps) = sdk_caps {
         let check = validate_sdk_command(caps, preset, target_format, &raw_args);
         for warn in &check.warnings {
-            eprintln!("   ⚠️ {warn}");
+            on_log(&format!("   ⚠️ {warn}"));
         }
         check.effective_args
     } else {
@@ -209,14 +298,14 @@ fn process_single_file(
                     .or(preset.output_size.as_deref())
                     .and_then(parse_size_pair);
                 match sync_photo_metadata(&config.exiftool_path, source, &staged_output, pano_size) {
-                    Ok(()) => println!("   ✅ 已複製相機 EXIF 並寫入 GPano 360° 全景標籤"),
-                    Err(err) => eprintln!("   ⚠️ 照片中繼資料補寫警告：{err}"),
+                    Ok(()) => on_log("   ✅ 已複製相機 EXIF 並寫入 GPano 360° 全景標籤"),
+                    Err(err) => on_log(&format!("   ⚠️ 照片中繼資料補寫警告：{err}")),
                 }
             }
             OutputFormat::Mp4 => {
                 match sync_video_camera_metadata(&config.exiftool_path, source, &staged_output) {
-                    Ok(()) => println!("   ✅ 已複製影片建立時間與可用相機標籤"),
-                    Err(err) => eprintln!("   ⚠️ 影片中繼資料補寫警告：{err}"),
+                    Ok(()) => on_log("   ✅ 已複製影片建立時間與可用相機標籤"),
+                    Err(err) => on_log(&format!("   ⚠️ 影片中繼資料補寫警告：{err}")),
                 }
             }
         }
@@ -226,23 +315,23 @@ fn process_single_file(
     if *target_format == OutputFormat::Mp4 {
         match verify_output_media(&config.ffprobe_path, &staged_output) {
             Ok(report) => {
-                println!("   驗證：{}", report.raw_summary);
+                on_log(&format!("   驗證：{}", report.raw_summary));
                 if let Some(ref color) = report.color_summary {
-                    println!("   輸出色彩：{color}");
+                    on_log(&format!("   輸出色彩：{color}"));
                 }
                 if let Some(secs) = report.duration_secs {
                     let est = estimate_output_bytes(preset.bitrate_bps, secs);
                     if est > 0 {
                         let est_mb = est as f64 / (1024.0 * 1024.0);
-                        println!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB");
+                        on_log(&format!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB"));
                     } else {
-                        println!("   時長：{secs:.1} 秒");
+                        on_log(&format!("   時長：{secs:.1} 秒"));
                     }
                 }
                 spherical = Some(report.has_spherical_metadata);
             }
             Err(err) => {
-                eprintln!("   ⚠️ ffprobe 驗證警告：{err}");
+                on_log(&format!("   ⚠️ ffprobe 驗證警告：{err}"));
             }
         }
 
@@ -250,10 +339,10 @@ fn process_single_file(
         if preset.inject_spatial_media && spherical != Some(true) {
             match inject_video_spatial_media(config, &staged_output) {
                 Ok(msg) => {
-                    println!("   ✅ {msg}");
+                    on_log(&format!("   ✅ {msg}"));
                     spherical = Some(true);
                 }
-                Err(err) => eprintln!("   ⚠️ YouTube 球面標籤注入警告：{err}"),
+                Err(err) => on_log(&format!("   ⚠️ YouTube 球面標籤注入警告：{err}")),
             }
         }
     } else if preset.preserve_camera_metadata {
@@ -261,7 +350,7 @@ fn process_single_file(
     }
 
     let move_mode = commit_output_file(&staged_output, final_output)?;
-    println!("   回寫模式：{move_mode}");
+    on_log(&format!("   回寫模式：{move_mode}"));
     Ok(spherical)
 }
 

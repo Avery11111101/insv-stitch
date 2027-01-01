@@ -1,4 +1,4 @@
-//! 零外部依賴的原生檔案／資料夾瀏覽對話框。
+//! 零外部依賴的原生檔案／多檔／資料夾瀏覽對話框。
 //!
 //! - Windows：背景執行 PowerShell 呼叫 `System.Windows.Forms`（帶 `CREATE_NO_WINDOW`，不閃出黑框）。
 //! - macOS：呼叫 `osascript` 原生 Finder 選取視窗。
@@ -40,6 +40,10 @@ pub(crate) enum PickerKind {
         /// WinForms 篩選器格式，例如 `"執行檔 (*.exe)|*.exe|所有檔案 (*.*)|*.*"`。
         win_filter: &'static str,
     },
+    OpenFiles {
+        title: &'static str,
+        win_filter: &'static str,
+    },
     SaveFile {
         title: &'static str,
         win_filter: &'static str,
@@ -47,19 +51,19 @@ pub(crate) enum PickerKind {
     },
 }
 
-/// 開啟原生檔案／資料夾選擇視窗；使用者取消或系統不支援時回傳 `None`。
-pub(crate) fn pick_path(kind: &PickerKind) -> Option<PathBuf> {
+/// 開啟原生檔案／多檔／資料夾選擇視窗；使用者取消或系統不支援時回傳空清單。
+pub(crate) fn pick_paths(kind: &PickerKind) -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        return pick_path_windows(kind);
+        return pick_paths_windows(kind);
     }
     #[cfg(target_os = "macos")]
     {
-        return pick_path_macos(kind);
+        return pick_paths_macos(kind);
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
-        pick_path_zenity(kind)
+        pick_paths_zenity(kind)
     }
 }
 
@@ -69,7 +73,7 @@ fn escape_ps_single(input: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn pick_path_windows(kind: &PickerKind) -> Option<PathBuf> {
+fn pick_paths_windows(kind: &PickerKind) -> Vec<PathBuf> {
     let script = match kind {
         PickerKind::Folder { title } => format!(
             "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
@@ -87,6 +91,19 @@ fn pick_path_windows(kind: &PickerKind) -> Option<PathBuf> {
              $d.Title = '{}'; \
              $d.Filter = '{}'; \
              if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ [Console]::Out.Write($d.FileName) }}",
+            escape_ps_single(title),
+            escape_ps_single(win_filter)
+        ),
+        PickerKind::OpenFiles { title, win_filter } => format!(
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+             Add-Type -AssemblyName System.Windows.Forms; \
+             $d = New-Object System.Windows.Forms.OpenFileDialog; \
+             $d.Title = '{}'; \
+             $d.Filter = '{}'; \
+             $d.Multiselect = $true; \
+             if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {{ \
+               [Console]::Out.Write(($d.FileNames -join \"`n\")) \
+             }}",
             escape_ps_single(title),
             escape_ps_single(win_filter)
         ),
@@ -108,20 +125,17 @@ fn pick_path_windows(kind: &PickerKind) -> Option<PathBuf> {
         ),
     };
 
-    let output = Command::new("powershell")
+    let Ok(output) = Command::new("powershell")
         .args(["-NoProfile", "-Sta", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .ok()?;
+    else {
+        return Vec::new();
+    };
     if !output.status.success() {
-        return None;
+        return Vec::new();
     }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    parse_picked_lines(&String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(target_os = "macos")]
@@ -130,7 +144,7 @@ fn escape_osascript(input: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn pick_path_macos(kind: &PickerKind) -> Option<PathBuf> {
+fn pick_paths_macos(kind: &PickerKind) -> Vec<PathBuf> {
     let script = match kind {
         PickerKind::Folder { title } => format!(
             "POSIX path of (choose folder with prompt \"{}\")",
@@ -138,6 +152,15 @@ fn pick_path_macos(kind: &PickerKind) -> Option<PathBuf> {
         ),
         PickerKind::OpenFile { title, .. } => format!(
             "POSIX path of (choose file with prompt \"{}\")",
+            escape_osascript(title)
+        ),
+        PickerKind::OpenFiles { title, .. } => format!(
+            "set picked to choose file with prompt \"{}\" with multiple selections allowed\n\
+             set out to \"\"\n\
+             repeat with f in picked\n\
+               set out to out & (POSIX path of f) & linefeed\n\
+             end repeat\n\
+             return out",
             escape_osascript(title)
         ),
         PickerKind::SaveFile {
@@ -151,20 +174,17 @@ fn pick_path_macos(kind: &PickerKind) -> Option<PathBuf> {
         ),
     };
 
-    let output = Command::new("osascript").args(["-e", &script]).output().ok()?;
+    let Ok(output) = Command::new("osascript").args(["-e", &script]).output() else {
+        return Vec::new();
+    };
     if !output.status.success() {
-        return None;
+        return Vec::new();
     }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    parse_picked_lines(&String::from_utf8_lossy(&output.stdout))
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-fn pick_path_zenity(kind: &PickerKind) -> Option<PathBuf> {
+fn pick_paths_zenity(kind: &PickerKind) -> Vec<PathBuf> {
     let mut cmd = Command::new("zenity");
     cmd.arg("--file-selection");
     match kind {
@@ -173,6 +193,11 @@ fn pick_path_zenity(kind: &PickerKind) -> Option<PathBuf> {
         }
         PickerKind::OpenFile { title, .. } => {
             cmd.arg(format!("--title={title}"));
+        }
+        PickerKind::OpenFiles { title, .. } => {
+            cmd.arg("--multiple")
+                .arg("--separator=\n")
+                .arg(format!("--title={title}"));
         }
         PickerKind::SaveFile {
             title,
@@ -185,21 +210,34 @@ fn pick_path_zenity(kind: &PickerKind) -> Option<PathBuf> {
                 .arg(format!("--filename={default_name}"));
         }
     }
-    let output = cmd.output().ok()?;
+    let Ok(output) = cmd.output() else {
+        return Vec::new();
+    };
     if !output.status.success() {
-        return None;
+        return Vec::new();
     }
-    let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if path.is_empty() {
-        None
-    } else {
-        Some(PathBuf::from(path))
-    }
+    parse_picked_lines(&String::from_utf8_lossy(&output.stdout))
+}
+
+fn parse_picked_lines(raw: &str) -> Vec<PathBuf> {
+    raw.lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_multiple_picked_lines() {
+        let parsed = parse_picked_lines("C:\\a.insv\r\n\r\nC:\\b.insp\n");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0], PathBuf::from("C:\\a.insv"));
+        assert_eq!(parsed[1], PathBuf::from("C:\\b.insp"));
+    }
 
     #[cfg(target_os = "windows")]
     #[test]
