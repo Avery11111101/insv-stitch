@@ -143,10 +143,13 @@ pub fn inject_video_spatial_media(config: &AppConfig, mp4_path: &Path) -> Result
     let script = resolve_spatial_media_script(config.spatial_media_path.as_deref());
     let mut cmd = Command::new("python");
     let source_label = if let Some(ref script_path) = script {
-        cmd.arg(script_path);
-        // 避免 python 找不到同層 module，改由上層目錄執行或直接以 -m spatialmedia 執行
         if let Some(pkg_root) = script_path.parent().and_then(|p| p.parent()) {
-            cmd.current_dir(pkg_root);
+            let abs_root = fs::canonicalize(pkg_root).unwrap_or_else(|_| pkg_root.to_path_buf());
+            cmd.current_dir(abs_root);
+            cmd.args(["-m", "spatialmedia"]);
+        } else {
+            let abs_script = fs::canonicalize(script_path).unwrap_or_else(|_| script_path.clone());
+            cmd.arg(abs_script);
         }
         script_path.display().to_string()
     } else {

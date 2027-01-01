@@ -6,6 +6,8 @@
 /config.json
 /state.json
 /tmp/
+/output/
+/tools/
 /*.log
 
 # AI 內部記憶庫（依規範不上傳至遠端）
