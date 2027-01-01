@@ -3,6 +3,8 @@
   "model_root_dir": "C:/Users/<USERNAME>/Documents/MediaSDK-3.2.0-win64/bin/models",
   "ffprobe_path": "ffprobe",
   "ffmpeg_path": "ffmpeg",
+  "exiftool_path": "exiftool",
+  "spatial_media_path": null,
   "temp_root_dir": "C:/Users/<USERNAME>/AppData/Local/insv-stitch/tmp",
   "output_dir": "output",
   "state_file_path": "state.json",
@@ -10,7 +12,7 @@
   "default_preset": {
     "name": "x5_default_mp4",
     "output_format": "mp4",
-    "output_size": "5760x2880",
+    "output_size": null,
     "bitrate_bps": 0,
     "enable_h265_encoder": true,
     "enable_deflicker": true,
@@ -20,6 +22,8 @@
     "enable_stitchfusion": true,
     "enable_denoise": false,
     "enable_defringe": false,
-    "auto_level_photo": false
+    "auto_level_photo": false,
+    "inject_spatial_media": true,
+    "preserve_camera_metadata": true
   }
 }

@@ -49,7 +49,7 @@ impl StitchType {
 pub struct StitchPreset {
     pub name: String,
     pub output_format: OutputFormat,
-    /// 例如 `"5760x2880"`；留空或 `None` 代表跟隨原素材分辨率。
+    /// 例如 `"5760x2880"`；`None` 或留空代表自動依原素材解析度換算 2:1 全景尺寸。
     pub output_size: Option<String>,
     /// 碼率（bps）；`0` 代表跟隨原件碼率。
     pub bitrate_bps: u64,
@@ -65,6 +65,32 @@ pub struct StitchPreset {
     pub enable_defringe: bool,
     /// 靜態照片自動水平矯正（待 MediaSDK 3.2.0 實測確認）。
     pub auto_level_photo: bool,
+    /// 是否使用 Google Spatial Media 注入 YouTube 360° 球面標籤（僅 Spherical）。
+    #[serde(default = "default_true")]
+    pub inject_spatial_media: bool,
+    /// 是否保留／補寫相機中繼資料（型號、光圈、建立時間與照片 GPano XMP）。
+    #[serde(default = "default_true")]
+    pub preserve_camera_metadata: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_exiftool_path() -> String {
+    "exiftool".to_string()
+}
+
+/// 依來源副檔名決定輸出格式：`.insp` 輸出 JPG、`.insv` 輸出 MP4。
+pub fn target_format_for_source(source: &Path, fallback: &OutputFormat) -> OutputFormat {
+    match source.extension().and_then(|e| e.to_str()) {
+        Some(ext) => match ext.to_ascii_lowercase().as_str() {
+            "insp" | "jpg" | "jpeg" => OutputFormat::Jpg,
+            "insv" | "mp4" => OutputFormat::Mp4,
+            _ => fallback.clone(),
+        },
+        None => fallback.clone(),
+    }
 }
 
 impl Default for StitchPreset {
@@ -72,7 +98,7 @@ impl Default for StitchPreset {
         Self {
             name: "x5_default_mp4".to_string(),
             output_format: OutputFormat::Mp4,
-            output_size: Some("5760x2880".to_string()),
+            output_size: None,
             bitrate_bps: 0,
             enable_h265_encoder: true,
             enable_deflicker: true,
@@ -83,6 +109,8 @@ impl Default for StitchPreset {
             enable_denoise: false,
             enable_defringe: false,
             auto_level_photo: false,
+            inject_spatial_media: true,
+            preserve_camera_metadata: true,
         }
     }
 }
@@ -94,6 +122,10 @@ pub struct AppConfig {
     pub model_root_dir: PathBuf,
     pub ffprobe_path: String,
     pub ffmpeg_path: String,
+    #[serde(default = "default_exiftool_path")]
+    pub exiftool_path: String,
+    #[serde(default)]
+    pub spatial_media_path: Option<PathBuf>,
     pub temp_root_dir: PathBuf,
     pub output_dir: PathBuf,
     pub state_file_path: PathBuf,
@@ -109,6 +141,8 @@ impl Default for AppConfig {
             model_root_dir: PathBuf::from("C:/Tools/Insta360MediaSDK/models"),
             ffprobe_path: "ffprobe".to_string(),
             ffmpeg_path: "ffmpeg".to_string(),
+            exiftool_path: default_exiftool_path(),
+            spatial_media_path: None,
             temp_root_dir: default_temp_root(),
             output_dir: PathBuf::from("output"),
             state_file_path: PathBuf::from("state.json"),

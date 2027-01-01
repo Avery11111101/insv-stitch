@@ -1,12 +1,15 @@
 //! 四層轉檔管線編排。
 //!
 //! 1. 來源層：ASCII 路徑直讀（SD 卡免複製）；中文路徑改用 `hard_link`。
-//! 2. 拼接層：呼叫 `MediaSDKTest.exe` 寫入純 ASCII 暫存目錄。
-//! 3. 驗證層：呼叫 `ffprobe` 確認 360° 球面空間媒體中繼資料。
+//! 2. 探測與拼接層：依原素材解析度自動換算 2:1 尺寸，呼叫 `MediaSDKTest.exe` 寫入純 ASCII 暫存目錄。
+//! 3. 中繼資料與驗證層：複製相機資訊（型號、光圈、建立時間等）、照片寫入 `GPano`、影片透過 `google/spatial-media` 注入球面標籤，並以 `ffprobe` 驗證。
 //! 4. 回寫清理層：同磁碟機 `rename` 移回中文專案目錄，離開作用域自動清理 `job_*`。
 
-use crate::config::{estimate_output_bytes, AppConfig, StitchPreset};
-use crate::probe::verify_output_media;
+use crate::config::{estimate_output_bytes, target_format_for_source, AppConfig, OutputFormat, StitchPreset};
+use crate::metadata::{
+    inject_video_spatial_media, parse_size_pair, sync_photo_metadata, sync_video_camera_metadata,
+};
+use crate::probe::{probe_source_media, verify_output_media};
 use crate::sdk::{build_sdk_args, run_sdk_stitch};
 use crate::staging::{
     clean_orphan_jobs, commit_output_file, get_free_space_bytes, new_job_id, prepare_input_path,
@@ -47,22 +50,65 @@ pub fn run_batch(
             continue;
         }
 
-        let final_output = build_final_output_path(&config.output_dir, source, preset);
+        let target_format = target_format_for_source(source, &preset.output_format);
+        let final_output = build_final_output_path(&config.output_dir, source, &target_format);
         println!("▶️ [{}/{}] 處理：{}", idx + 1, sources.len(), source.display());
+
+        let auto_size = if preset.output_size.is_none() {
+            match probe_source_media(&config.ffprobe_path, source) {
+                Ok(info) => {
+                    if let (Some(w), Some(h)) = (info.width, info.height) {
+                        print!("   原始解析度：{w}x{h}");
+                        if let Some(secs) = info.duration_secs {
+                            print!("｜時長：{secs:.2} 秒");
+                        }
+                        if let Some(ref ct) = info.creation_time {
+                            print!("｜建立時間：{ct}");
+                        }
+                        println!();
+                    }
+                    if let Some(ref sz) = info.equirectangular_size {
+                        println!("   自動偵測原畫質對應全景尺寸：{sz}");
+                    }
+                    info.equirectangular_size
+                }
+                Err(err) => {
+                    eprintln!("   ⚠️ 無法自動探測原素材尺寸，改用 SDK 預設：{err}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         if dry_run {
             let fake_out = config
                 .temp_root_dir
                 .join("job_dryrun")
-                .join(format!("output.{}", preset.output_format.extension()));
-            let args = build_sdk_args(config, preset, source, &fake_out);
+                .join(format!("output.{}", target_format.extension()));
+            let args = build_sdk_args(
+                config,
+                preset,
+                &target_format,
+                auto_size.as_deref(),
+                source,
+                &fake_out,
+            );
             println!("   [dry-run] {} {}", config.sdk_exe_path.display(), args.join(" "));
             println!("   [dry-run] 預期搬移至：{}", final_output.display());
             continue;
         }
 
         let job_id = new_job_id(idx);
-        let result = process_single_file(config, preset, source, &final_output, &job_id);
+        let result = process_single_file(
+            config,
+            preset,
+            &target_format,
+            auto_size.as_deref(),
+            source,
+            &final_output,
+            &job_id,
+        );
         match result {
             Ok(spherical) => {
                 println!("✅ 完成：{}", final_output.display());
@@ -82,6 +128,8 @@ pub fn run_batch(
 fn process_single_file(
     config: &AppConfig,
     preset: &StitchPreset,
+    target_format: &OutputFormat,
+    resolved_output_size: Option<&str>,
     source: &Path,
     final_output: &Path,
     job_id: &str,
@@ -90,40 +138,82 @@ fn process_single_file(
     let (staged_input, input_mode) = prepare_input_path(source, job_dir.path())?;
     let staged_output = job_dir
         .path()
-        .join(format!("output.{}", preset.output_format.extension()));
+        .join(format!("output.{}", target_format.extension()));
 
     println!("   輸入模式：{input_mode}");
-    run_sdk_stitch(config, preset, &staged_input, &staged_output)?;
+    run_sdk_stitch(
+        config,
+        preset,
+        target_format,
+        resolved_output_size,
+        &staged_input,
+        &staged_output,
+    )?;
 
-    let spherical = match verify_output_media(&config.ffprobe_path, &staged_output) {
-        Ok(report) => {
-            println!("   驗證：{}", report.raw_summary);
-            if let Some(secs) = report.duration_secs {
-                let est = estimate_output_bytes(preset.bitrate_bps, secs);
-                if est > 0 {
-                    let est_mb = est as f64 / (1024.0 * 1024.0);
-                    println!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB");
-                } else {
-                    println!("   時長：{secs:.1} 秒");
+    if preset.preserve_camera_metadata {
+        match target_format {
+            OutputFormat::Jpg => {
+                let pano_size = resolved_output_size
+                    .or(preset.output_size.as_deref())
+                    .and_then(parse_size_pair);
+                match sync_photo_metadata(&config.exiftool_path, source, &staged_output, pano_size) {
+                    Ok(()) => println!("   ✅ 已複製相機 EXIF 並寫入 GPano 360° 全景標籤"),
+                    Err(err) => eprintln!("   ⚠️ 照片中繼資料補寫警告：{err}"),
                 }
             }
-            Some(report.has_spherical_metadata)
+            OutputFormat::Mp4 => {
+                match sync_video_camera_metadata(&config.exiftool_path, source, &staged_output) {
+                    Ok(()) => println!("   ✅ 已複製影片建立時間與可用相機標籤"),
+                    Err(err) => eprintln!("   ⚠️ 影片中繼資料補寫警告：{err}"),
+                }
+            }
         }
-        Err(err) => {
-            eprintln!("   ⚠️ ffprobe 驗證警告：{err}");
-            None
+    }
+
+    let mut spherical = None;
+    if *target_format == OutputFormat::Mp4 {
+        match verify_output_media(&config.ffprobe_path, &staged_output) {
+            Ok(report) => {
+                println!("   驗證：{}", report.raw_summary);
+                if let Some(secs) = report.duration_secs {
+                    let est = estimate_output_bytes(preset.bitrate_bps, secs);
+                    if est > 0 {
+                        let est_mb = est as f64 / (1024.0 * 1024.0);
+                        println!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB");
+                    } else {
+                        println!("   時長：{secs:.1} 秒");
+                    }
+                }
+                spherical = Some(report.has_spherical_metadata);
+            }
+            Err(err) => {
+                eprintln!("   ⚠️ ffprobe 驗證警告：{err}");
+            }
         }
-    };
+
+        // 若 SDK 輸出缺少 360° 球面標籤，才呼叫 google/spatial-media 補寫（僅 Spherical）。
+        if preset.inject_spatial_media && spherical != Some(true) {
+            match inject_video_spatial_media(config, &staged_output) {
+                Ok(msg) => {
+                    println!("   ✅ {msg}");
+                    spherical = Some(true);
+                }
+                Err(err) => eprintln!("   ⚠️ YouTube 球面標籤注入警告：{err}"),
+            }
+        }
+    } else if preset.preserve_camera_metadata {
+        spherical = Some(true);
+    }
 
     let move_mode = commit_output_file(&staged_output, final_output)?;
     println!("   回寫模式：{move_mode}");
     Ok(spherical)
 }
 
-fn build_final_output_path(output_dir: &Path, source: &Path, preset: &StitchPreset) -> PathBuf {
+fn build_final_output_path(output_dir: &Path, source: &Path, target_format: &OutputFormat) -> PathBuf {
     let stem = source
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("stitched");
-    output_dir.join(format!("{stem}.{}", preset.output_format.extension()))
+    output_dir.join(format!("{stem}.{}", target_format.extension()))
 }

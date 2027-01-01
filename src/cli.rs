@@ -1,9 +1,10 @@
 //! 命令列介面解析與子指令分派。
 
 use crate::config::AppConfig;
+use crate::metadata::{check_exiftool_available, resolve_spatial_media_script};
 use crate::pipeline::run_batch;
 use crate::probe::check_ffprobe_available;
-use crate::scanner::{detect_sd_camera_dirs, is_ascii_path, scan_directory};
+use crate::scanner::{detect_sd_camera_dirs, filter_by_time_range, is_ascii_path, scan_directory};
 use crate::staging::{clean_orphan_jobs, get_free_space_bytes};
 use std::env;
 use std::path::PathBuf;
@@ -33,8 +34,10 @@ pub fn run() -> Result<(), String> {
             run_doctor(&cfg)
         }
         "scan" => {
-            let input = find_flag_value(rest, "--input").map(PathBuf::from);
-            run_scan(input)
+            let inputs = find_all_flag_values(rest, "--input");
+            let from = find_flag_value(rest, "--from");
+            let to = find_flag_value(rest, "--to");
+            run_scan(inputs, from, to)
         }
         "clean-tmp" => {
             let cfg = AppConfig::load_or_default(&config_path)?;
@@ -45,10 +48,12 @@ pub fn run() -> Result<(), String> {
         "stitch" => {
             let cfg = AppConfig::load_or_default(&config_path)?;
             let dry_run = rest.iter().any(|a| a == "--dry-run");
-            let input = find_flag_value(rest, "--input").map(PathBuf::from);
-            let sources = resolve_sources(input)?;
+            let inputs = find_all_flag_values(rest, "--input");
+            let from = find_flag_value(rest, "--from");
+            let to = find_flag_value(rest, "--to");
+            let sources = resolve_sources(inputs, from, to)?;
             if sources.is_empty() {
-                println!("ℹ️ 找不到任何 .insv / .insp 素材。");
+                println!("ℹ️ 找不到符合條件的 .insv / .insp 素材。");
                 return Ok(());
             }
             run_batch(&cfg, &cfg.default_preset, &sources, dry_run)
@@ -67,24 +72,46 @@ fn find_flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     None
 }
 
-fn resolve_sources(input: Option<PathBuf>) -> Result<Vec<PathBuf>, String> {
-    if let Some(path) = input {
-        return scan_directory(&path);
+fn find_all_flag_values(args: &[String], flag: &str) -> Vec<PathBuf> {
+    let mut values = Vec::new();
+    let mut iter = args.iter();
+    while let Some(item) = iter.next() {
+        if item == flag {
+            if let Some(val) = iter.next() {
+                values.push(PathBuf::from(val));
+            }
+        }
     }
-    let sd_dirs = detect_sd_camera_dirs();
-    if sd_dirs.is_empty() {
-        return Err("未指定 `--input`，且未自動偵測到任何記憶卡 `DCIM\\Camera01` 目錄。".to_string());
-    }
-    let mut all = Vec::new();
-    for dir in sd_dirs {
-        println!("🔎 偵測到記憶卡目錄：{}", dir.display());
-        all.extend(scan_directory(&dir)?);
-    }
-    Ok(all)
+    values
 }
 
-fn run_scan(input: Option<PathBuf>) -> Result<(), String> {
-    let sources = resolve_sources(input)?;
+fn resolve_sources(
+    inputs: Vec<PathBuf>,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Vec<PathBuf>, String> {
+    let mut all = Vec::new();
+    if !inputs.is_empty() {
+        for path in inputs {
+            all.extend(scan_directory(&path)?);
+        }
+    } else {
+        let sd_dirs = detect_sd_camera_dirs();
+        if sd_dirs.is_empty() {
+            return Err("未指定 `--input`，且未自動偵測到任何記憶卡 `DCIM\\Camera01` 目錄。".to_string());
+        }
+        for dir in sd_dirs {
+            println!("🔎 偵測到記憶卡目錄：{}", dir.display());
+            all.extend(scan_directory(&dir)?);
+        }
+    }
+    all.sort();
+    all.dedup();
+    filter_by_time_range(all, from, to)
+}
+
+fn run_scan(inputs: Vec<PathBuf>, from: Option<&str>, to: Option<&str>) -> Result<(), String> {
+    let sources = resolve_sources(inputs, from, to)?;
     println!("找到 {} 個素材：", sources.len());
     for path in sources {
         let mode = if is_ascii_path(&path) {
@@ -115,6 +142,14 @@ fn run_doctor(cfg: &AppConfig) -> Result<(), String> {
         Ok(ver) => println!("  - ffprobe: ✅ {ver}"),
         Err(err) => println!("  - ffprobe: ⚠️ {err}"),
     }
+    match check_exiftool_available(&cfg.exiftool_path) {
+        Ok(ver) => println!("  - ExifTool: ✅ {ver}"),
+        Err(err) => println!("  - ExifTool: ⚠️ {err}"),
+    }
+    match resolve_spatial_media_script(cfg.spatial_media_path.as_deref()) {
+        Some(p) => println!("  - spatial-media: ✅ 存在 ({})", p.display()),
+        None => println!("  - spatial-media: ⚠️ 未偵測到本地腳本（將嘗試 `python -m spatialmedia`）"),
+    }
     let tmp_ascii = is_ascii_path(&cfg.temp_root_dir);
     println!(
         "  - 暫存根目錄: {} ({})",
@@ -134,7 +169,7 @@ fn print_usage() {
     println!("用法：");
     println!("  insv-stitch init-config [--config config.json]   產生預設設定檔");
     println!("  insv-stitch doctor [--config config.json]        檢查 SDK、ffprobe 與暫存路徑");
-    println!("  insv-stitch scan [--input <路徑>]                掃描 .insv/.insp（省略則自動找 SD 卡）");
-    println!("  insv-stitch stitch [--input <路徑>] [--dry-run]  執行轉檔（--dry-run 僅預覽命令）");
+    println!("  insv-stitch scan [--input <路徑>...] [--from <時間>] [--to <時間>]");
+    println!("  insv-stitch stitch [--input <路徑>...] [--from <時間>] [--to <時間>] [--dry-run]");
     println!("  insv-stitch clean-tmp [--config config.json]     清理孤兒暫存資料夾");
 }
