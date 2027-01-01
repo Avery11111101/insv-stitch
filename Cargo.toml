@@ -5,9 +5,14 @@ edition = "2021"
 description = "以 Rust 搭配 Insta360 MediaSDK 的零額外複製自動拼接工具（SD 卡直讀 + 純 ASCII 暫存 + 同碟 rename）"
 license = "GPL-3.0"
 
+[features]
+default = []
+gui = ["dep:eframe"]
+
 [dependencies]
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+eframe = { version = "0.29.1", optional = true }
 
 [profile.dev.package."*"]
 opt-level = 2
