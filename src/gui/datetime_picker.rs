@@ -75,54 +75,51 @@ impl DateTimePickerState {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                ui.label("快速設定後仍可在主畫面輸入框內手動微調。");
-                ui.add_space(6.0);
-
                 ui.horizontal(|ui| {
-                    ui.label("年份：");
+                    ui.label("年");
                     ui.add(egui::DragValue::new(&mut self.year).range(2015..=2040).speed(0.2));
-                    ui.label("月份：");
+                    ui.label("月");
                     ui.add(egui::DragValue::new(&mut self.month).range(1..=12).speed(0.2));
                     let max_day = days_in_month(self.year, self.month);
                     if self.day > max_day {
                         self.day = max_day;
                     }
-                    ui.label("日期：");
+                    ui.label("日");
                     ui.add(egui::DragValue::new(&mut self.day).range(1..=max_day).speed(0.2));
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("小時：");
+                    ui.label("時");
                     ui.add(egui::DragValue::new(&mut self.hour).range(0..=23).speed(0.2));
-                    ui.label("分鐘：");
+                    ui.label("分");
                     ui.add(egui::DragValue::new(&mut self.minute).range(0..=59).speed(0.5));
                 });
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("設為 00:00").clicked() {
+                    if ui.button("00:00").clicked() {
                         self.hour = 0;
                         self.minute = 0;
                     }
-                    if ui.button("設為 12:00").clicked() {
+                    if ui.button("12:00").clicked() {
                         self.hour = 12;
                         self.minute = 0;
                     }
-                    if ui.button("設為 23:59").clicked() {
+                    if ui.button("23:59").clicked() {
                         self.hour = 23;
                         self.minute = 59;
                     }
                 });
 
                 ui.add_space(8.0);
-                ui.label(format!("預覽結果：{}", self.formatted()));
+                ui.label(self.formatted());
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
-                    if ui.button("✅ 套用").clicked() {
+                    if ui.button("套用").on_hover_text("套用後仍可在主畫面輸入框內手動微調。").clicked() {
                         result = Some((self.target, Some(self.formatted())));
                     }
-                    if ui.button("清除欄位").clicked() {
+                    if ui.button("清除").clicked() {
                         result = Some((self.target, None));
                     }
                     if ui.button("取消").clicked() {

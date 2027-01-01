@@ -10,17 +10,17 @@ use std::path::PathBuf;
 pub(crate) fn show_advanced_settings_sections(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     let field_w = (ui.available_width() - 280.0).max(160.0);
 
-    // 除錯與日誌診斷
+    // 除錯與日誌
     ui.add_space(6.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("除錯與日誌診斷（MediaSDK）");
+        ui.strong("除錯日誌").on_hover_text(tip::TIP_DEBUG_LOG);
         ui.add_space(4.0);
         let p = &mut app.config.default_preset;
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut p.enable_debug_log, "啟用 --debug 除錯輸出")
+            ui.checkbox(&mut p.enable_debug_log, "--debug")
                 .on_hover_text(tip::TIP_DEBUG_LOG);
             ui.separator();
-            ui.label("日誌級別：").on_hover_text(tip::TIP_LOG_LEVEL);
+            ui.label("級別").on_hover_text(tip::TIP_LOG_LEVEL);
             let mut cur_lvl = p.log_level.clone().unwrap_or_default();
             egui::ComboBox::from_id_salt("log_level_combo")
                 .selected_text(if cur_lvl.is_empty() {
@@ -41,53 +41,53 @@ pub(crate) fn show_advanced_settings_sections(app: &mut InsvStitchApp, ui: &mut 
             };
         });
         ui.horizontal(|ui| {
-            ui.label("日誌檔路徑（選填）：").on_hover_text(tip::TIP_LOG_FILE);
+            ui.label("日誌檔").on_hover_text(tip::TIP_LOG_FILE);
             ui.add(
                 egui::TextEdit::singleline(&mut app.log_file_text)
                     .desired_width(field_w)
-                    .hint_text("留空則僅在處理紀錄顯示"),
+                    .hint_text("選填"),
             )
             .on_hover_text(tip::TIP_LOG_FILE);
         });
     });
 
-    // 畫質增強與配件補償
+    // 畫質與配件
     ui.add_space(6.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("畫質增強與配件補償");
+        ui.strong("增強與配件");
         ui.add_space(4.0);
         let p = &mut app.config.default_preset;
         ui.horizontal_wrapped(|ui| {
-            ui.checkbox(&mut p.enable_colorplus, "ColorPlus 色彩增強")
+            ui.checkbox(&mut p.enable_colorplus, "ColorPlus")
                 .on_hover_text(tip::TIP_COLORPLUS);
-            ui.checkbox(&mut p.enable_coolingshell, "散熱殼偵測矯正")
+            ui.checkbox(&mut p.enable_coolingshell, "散熱殼")
                 .on_hover_text(tip::TIP_COOLINGSHELL);
             ui.separator();
-            ui.label("鏡頭配件代碼：").on_hover_text(tip::TIP_ACCESSORY_TYPE);
+            ui.label("配件代碼").on_hover_text(tip::TIP_ACCESSORY_TYPE);
             ui.add(
                 egui::TextEdit::singleline(&mut app.accessory_type_text)
                     .desired_width(80.0)
-                    .hint_text("留空預設"),
+                    .hint_text("預設"),
             )
             .on_hover_text(tip::TIP_ACCESSORY_TYPE);
         });
     });
 
-    // 硬體加速手動切換
+    // 硬體加速
     ui.add_space(6.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("硬體加速手動切換（容錯用）");
+        ui.strong("硬體加速").on_hover_text("僅於驅動異常或除錯對比時調整。");
         ui.add_space(4.0);
         let p = &mut app.config.default_preset;
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut p.disable_cuda, "停用 CUDA")
                 .on_hover_text(tip::TIP_DISABLE_CUDA);
-            ui.checkbox(&mut p.enable_soft_encode, "強制軟編碼")
+            ui.checkbox(&mut p.enable_soft_encode, "軟編碼")
                 .on_hover_text(tip::TIP_SOFT_ENCODE);
-            ui.checkbox(&mut p.enable_soft_decode, "強制軟解碼")
+            ui.checkbox(&mut p.enable_soft_decode, "軟解碼")
                 .on_hover_text(tip::TIP_SOFT_DECODE);
             ui.separator();
-            ui.label("影像處理加速：").on_hover_text(tip::TIP_ACCEL_MODE);
+            ui.label("加速").on_hover_text(tip::TIP_ACCEL_MODE);
             ui.selectable_value(&mut p.image_processing_accel, "auto".to_string(), "auto")
                 .on_hover_text(tip::TIP_ACCEL_MODE);
             ui.selectable_value(&mut p.image_processing_accel, "cpu".to_string(), "cpu")
@@ -98,89 +98,85 @@ pub(crate) fn show_advanced_settings_sections(app: &mut InsvStitchApp, ui: &mut 
     // 輸出格式與影格序列
     ui.add_space(6.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.strong("輸出格式與影格序列");
+        ui.strong("格式與序列");
         ui.add_space(4.0);
         let p = &mut app.config.default_preset;
         ui.horizontal_wrapped(|ui| {
-            ui.label("照片輸出格式：").on_hover_text(tip::TIP_IMAGE_TYPE);
+            ui.label("照片").on_hover_text(tip::TIP_IMAGE_TYPE);
             ui.selectable_value(&mut p.image_type, "jpg".to_string(), "JPG")
                 .on_hover_text(tip::TIP_IMAGE_TYPE);
-            ui.selectable_value(&mut p.image_type, "png".to_string(), "PNG（無損）")
+            ui.selectable_value(&mut p.image_type, "png".to_string(), "PNG")
                 .on_hover_text(tip::TIP_IMAGE_TYPE);
         });
         egui::Grid::new("seq_export_grid")
             .num_columns(2)
             .spacing([12.0, 4.0])
             .show(ui, |ui| {
-                ui.label("影格序列目錄（選填）：")
-                    .on_hover_text(tip::TIP_IMAGE_SEQ_DIR);
+                ui.label("序列目錄").on_hover_text(tip::TIP_IMAGE_SEQ_DIR);
                 ui.add(
                     egui::TextEdit::singleline(&mut app.image_seq_dir_text)
                         .desired_width(field_w)
-                        .hint_text("留空不匯出圖片序列"),
+                        .hint_text("選填"),
                 )
                 .on_hover_text(tip::TIP_IMAGE_SEQ_DIR);
                 ui.end_row();
 
-                ui.label("影格區間／間隔（選填）：")
-                    .on_hover_text(tip::TIP_EXPORT_FRAME_INDEX);
+                ui.label("影格區間").on_hover_text(tip::TIP_EXPORT_FRAME_INDEX);
                 ui.add(
                     egui::TextEdit::singleline(&mut app.export_frame_idx_text)
                         .desired_width(180.0)
-                        .hint_text("例如 20-50-30"),
+                        .hint_text("如 20-50-30"),
                 )
                 .on_hover_text(tip::TIP_EXPORT_FRAME_INDEX);
                 ui.end_row();
             });
     });
 
-    // 11 項進階調色參數
+    // 調色參數
     ui.add_space(6.0);
-    egui::CollapsingHeader::new("🎨 進階調色參數（11 項，預設 0 不介入）")
+    egui::CollapsingHeader::new("調色參數")
         .default_open(false)
         .show(ui, |ui| {
-            ui.label("滑鼠移到各項上可看說明；保持 0 不會傳給 MediaSDK。")
-                .on_hover_text(tip::TIP_COLOR_GRADING);
             let cg = &mut app.config.default_preset.color_grading;
             egui::Grid::new("color_grading_grid")
                 .num_columns(2)
                 .spacing([14.0, 4.0])
                 .show(ui, |ui| {
-                    ui.label("曝光 (exposure)：");
+                    ui.label("曝光").on_hover_text("exposure（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.exposure, -100..=100));
                     ui.end_row();
-                    ui.label("亮部 (highlights)：");
+                    ui.label("亮部").on_hover_text("highlights（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.highlights, -100..=100));
                     ui.end_row();
-                    ui.label("陰影 (shadows)：");
+                    ui.label("陰影").on_hover_text("shadows（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.shadows, -100..=100));
                     ui.end_row();
-                    ui.label("對比 (contrast)：");
+                    ui.label("對比").on_hover_text("contrast（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.contrast, -100..=100));
                     ui.end_row();
-                    ui.label("亮度 (brightness)：");
+                    ui.label("亮度").on_hover_text("brightness（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.brightness, -100..=100));
                     ui.end_row();
-                    ui.label("黑點 (blackpoint)：");
+                    ui.label("黑點").on_hover_text("blackpoint（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.blackpoint, -100..=100));
                     ui.end_row();
-                    ui.label("飽和度 (saturation)：");
+                    ui.label("飽和度").on_hover_text("saturation（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.saturation, -100..=100));
                     ui.end_row();
-                    ui.label("鮮明度 (vibrance)：");
+                    ui.label("鮮明度").on_hover_text("vibrance（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.vibrance, -100..=100));
                     ui.end_row();
-                    ui.label("色溫 (warmth)：");
+                    ui.label("色溫").on_hover_text("warmth（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.warmth, -100..=100));
                     ui.end_row();
-                    ui.label("色調 (tint)：");
+                    ui.label("色調").on_hover_text("tint（-100～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.tint, -100..=100));
                     ui.end_row();
-                    ui.label("清晰度 (definition)：");
+                    ui.label("清晰度").on_hover_text("definition（0～100，0 不調整）");
                     ui.add(egui::Slider::new(&mut cg.definition, 0..=100));
                     ui.end_row();
                 });
-            if ui.button("↩ 調色全部歸零").clicked() {
+            if ui.button("歸零").on_hover_text(tip::TIP_COLOR_GRADING).clicked() {
                 cg.reset();
             }
         });
@@ -191,10 +187,10 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     ui.add_space(8.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.strong("步驟 3（選填）：時間軸順序、剔除與單張照片停留秒數")
+            ui.strong("3. 排序")
                 .on_hover_text(tip::TIP_TIMELINE_EDITOR);
             if ui
-                .button("📋 載入／重新整理清單")
+                .button("載入清單")
                 .on_hover_text(tip::TIP_TIMELINE_EDITOR)
                 .clicked()
             {
@@ -212,16 +208,16 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                             })
                             .collect();
                         app.logs.push(format!(
-                            "📋 已載入 {} 個時間軸項目可供微調。",
+                            "已載入 {} 個項目。",
                             app.merge_timeline_entries.len()
                         ));
                     }
                     Err(err) => {
-                        app.logs.push(format!("⚠️ 無法載入時間軸清單：{err}"));
+                        app.logs.push(format!("無法載入清單：{err}"));
                     }
                 }
             }
-            if !app.merge_timeline_entries.is_empty() && ui.button("↩ 恢復自動排序").clicked() {
+            if !app.merge_timeline_entries.is_empty() && ui.button("自動排序").clicked() {
                 if app.pending_auto_merge_sources.is_some() {
                     app.refresh_auto_merge_timeline();
                 } else {
@@ -231,7 +227,6 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
         });
 
         if app.merge_timeline_entries.is_empty() {
-            ui.small("尚未載入自訂清單；直接執行合併會依資料夾拍攝時間自動排序。");
             return;
         }
 

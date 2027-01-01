@@ -75,7 +75,7 @@ pub(crate) fn spawn_auto_stitch_and_merge(
 
         if !stitch_summary.failed.is_empty() {
             let _ = tx.send(WorkerMessage::Log(format!(
-                "⚠️ 階段 1 完成但有 {} 筆素材拼接失敗（總計 {}｜新完成 {}｜沿用 {}）；階段 2 將自動對接替代檔或略過缺檔以繼續合併其餘素材。",
+                "警告：階段 1 完成但有 {} 筆素材拼接失敗（總計 {}｜新完成 {}｜沿用 {}）；階段 2 將自動對接替代檔或略過缺檔。",
                 stitch_summary.failed.len(),
                 stitch_summary.total,
                 stitch_summary.succeeded,
@@ -83,7 +83,7 @@ pub(crate) fn spawn_auto_stitch_and_merge(
             )));
         } else {
             let _ = tx.send(WorkerMessage::Log(format!(
-                "🎯 階段 1（多檔拼接轉檔）全數完成（總計 {}｜新完成 {}｜沿用 {}，總進度 70%），即將開始階段 2（時間軸合併為單一 360° MP4）...",
+                "階段 1 完成（總計 {}｜新完成 {}｜沿用 {}，進度 70%），開始階段 2 時間軸合併。",
                 stitch_summary.total, stitch_summary.succeeded, stitch_summary.skipped
             )));
         }
