@@ -55,6 +55,88 @@ fn collect_recursive(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     Ok(())
 }
 
+/// 從 Insta360 檔名解析時間戳記（`YYYYMMDD_HHMMSS`）。
+/// 支援格式例如：`VID_20270101_143907_00_059.insv`、`IMG_20270101_130900_00_034.insp`。
+pub fn parse_filename_timestamp(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let parts: Vec<&str> = stem.split('_').collect();
+    for pair in parts.windows(2) {
+        let d = pair[0];
+        let t = pair[1];
+        if d.len() == 8
+            && t.len() == 6
+            && d.bytes().all(|b| b.is_ascii_digit())
+            && t.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Some(format!("{d}_{t}"));
+        }
+    }
+    None
+}
+
+/// 將使用者輸入的時間邊界正規化為 `YYYYMMDD_HHMMSS`。
+/// 支援：`YYYY-MM-DD`、`YYYY-MM-DD HH:MM`、`YYYY-MM-DD HH:MM:SS`、`YYYY-MM-DDTHH:MM:SS`、`YYYYMMDD_HHMMSS`。
+pub fn normalize_time_bound(raw: &str, is_end: bool) -> Result<String, String> {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let normalized = match digits.len() {
+        8 => {
+            let suffix = if is_end { "235959" } else { "000000" };
+            format!("{digits}_{suffix}")
+        }
+        12 => {
+            let suffix = if is_end { "59" } else { "00" };
+            format!("{}_{}{}", &digits[0..8], &digits[8..12], suffix)
+        }
+        14 => format!("{}_{}", &digits[0..8], &digits[8..14]),
+        _ => {
+            return Err(format!(
+                "無法解析時間格式：{raw}（請使用 YYYY-MM-DD 或 YYYY-MM-DD HH:MM[:SS] 或 YYYYMMDD_HHMMSS）"
+            ));
+        }
+    };
+    Ok(normalized)
+}
+
+/// 依時間區間（含上下界）篩選素材清單。
+pub fn filter_by_time_range(
+    paths: Vec<PathBuf>,
+    from: Option<&str>,
+    to: Option<&str>,
+) -> Result<Vec<PathBuf>, String> {
+    if from.is_none() && to.is_none() {
+        return Ok(paths);
+    }
+    let from_key = match from {
+        Some(f) => Some(normalize_time_bound(f, false)?),
+        None => None,
+    };
+    let to_key = match to {
+        Some(t) => Some(normalize_time_bound(t, true)?),
+        None => None,
+    };
+
+    let filtered = paths
+        .into_iter()
+        .filter(|path| {
+            let Some(ts) = parse_filename_timestamp(path) else {
+                return false;
+            };
+            if let Some(ref lo) = from_key {
+                if ts.as_str() < lo.as_str() {
+                    return false;
+                }
+            }
+            if let Some(ref hi) = to_key {
+                if ts.as_str() > hi.as_str() {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+    Ok(filtered)
+}
+
 /// 自動偵測 Windows 記憶卡上常見的 `DCIM\Camera01` 目錄。
 pub fn detect_sd_camera_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -85,5 +167,29 @@ mod tests {
         assert!(is_supported_source(Path::new("VID_20270101_001.insv")));
         assert!(is_supported_source(Path::new("IMG_001.INSP")));
         assert!(!is_supported_source(Path::new("clip.mp4")));
+    }
+
+    #[test]
+    fn time_range_filter_works() {
+        let img = PathBuf::from("IMG_20270101_130900_00_034.insp");
+        let vid = PathBuf::from("VID_20270101_143907_00_059.insv");
+        assert_eq!(parse_filename_timestamp(&img), Some("20270101_130900".to_string()));
+        assert_eq!(parse_filename_timestamp(&vid), Some("20270101_143907".to_string()));
+
+        let only_afternoon = filter_by_time_range(
+            vec![img.clone(), vid.clone()],
+            Some("2027-01-01 14:00"),
+            Some("2027-01-01 15:00"),
+        )
+        .expect("filter");
+        assert_eq!(only_afternoon, vec![vid]);
+
+        let whole_day = filter_by_time_range(
+            vec![img.clone(), PathBuf::from("VID_20270102_010000_00_001.insv")],
+            Some("2027-01-01"),
+            Some("2027-01-01"),
+        )
+        .expect("filter");
+        assert_eq!(whole_day, vec![img]);
     }
 }
