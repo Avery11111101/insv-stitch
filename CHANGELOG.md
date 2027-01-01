@@ -3,6 +3,12 @@
 本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
 
 ## v0.4.0（開發中）
+- **YouTube CC 即時時間／相機資訊字幕（`src/subtitle.rs`）與說明欄標頭強化（`src/timeline.rs`、`src/exif_reader.rs`）**：
+  - 確認 Insta360 檔名與 `creation_time` 皆代表「開始錄影時間」且無暫停錄影選項，新增 `src/subtitle.rs` 依各段開始拍攝時間逐秒推算當下真實時間，自動輸出可直接上傳 YouTube Studio 的標準 `.srt` CC 字幕（`<輸出檔名>_cc.srt`）。
+  - 影片片段每秒跳動顯示當下時間與相機／解析度／幀率／HDR 資訊（若有快門／光圈／ISO 亦自動帶出）；照片插播片段於停留期間顯示 `[照片]` 拍攝時間與完整曝光參數（如 `Insta360 X5 | f/2.0 | 1/100s | ISO 118 | 1.7mm`）。
+  - 新增零外部依賴純 Rust JPEG EXIF 解析器（`src/exif_reader.rs`），並擴充 `src/probe.rs` 自動擷取 QuickTime 相機廠牌、型號、韌體與照片光圈／快門／ISO／焦距。
+  - 升級 YouTube 說明欄時間軸：上方自動標明「拍攝相機（全數同台相機時統一顯示於標頭含廠牌與韌體；多台混拍時列出全部相機並於章節尾端標註）」、「拍攝時間範圍（最早開始～最晚結束）」與「標註時區」。
+  - 整合至合併流程、CLI（`merge --no-cc`、`timeline --cc-output <file.srt>`）與 GUI（新增「輸出 YT CC 字幕」選項與「YT 時間軸／CC 字幕 (.srt)」雙分頁即時預覽、複製與存檔）。
 - **進度預覽細項解析（Insta360 MediaSDK & FFmpeg 即時串流，`src/progress_parser.rs`）**：
   - 修正原先 `sdk.rs` 與 `merge.rs` 僅以 `\n` 切分輸出，導致 MediaSDK（`\rprocess = XX%`）與 FFmpeg `-stats`（`\rframe=... time=... speed=...`）進度卡在緩衝區直到轉檔結束才一次輸出的問題，改為以 `\r`/`\n` 即時串流切分並針對 MediaSDK 無尾端換行格式即時 flush。
   - 即時解析 MediaSDK 百分比／階段提示與 FFmpeg `frame`、`fps`、`time`、`size`、`bitrate`、`speed`，依來源或時間軸總時長自動換算單檔細項百分比，並將細項進度平滑併入整體總進度與連續 ETA 估算（純進度列不再洗版文字紀錄區）。

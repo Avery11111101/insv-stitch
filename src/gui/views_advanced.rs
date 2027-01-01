@@ -5,6 +5,7 @@ use super::{InsvStitchApp, WorkerMessage};
 use crate::merge::{
     apply_custom_timeline, collect_timeline_items, CustomTimelineEntry, TimelineItemKind,
 };
+use crate::subtitle::{default_cc_path_for_video, generate_youtube_cc_srt, write_cc_file};
 use crate::timeline::{
     default_timeline_path_for_video, probe_and_generate_youtube_timeline, write_timeline_file,
 };
@@ -230,7 +231,7 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 }
             }
             if ui
-                .add_enabled(!app.busy, egui::Button::new("生成 YT 時間軸"))
+                .add_enabled(!app.busy, egui::Button::new("生成時間軸 / CC"))
                 .on_hover_text(tip::TIP_PREGENERATE_TIMELINE)
                 .clicked()
             {
@@ -244,13 +245,13 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 } else {
                     Some(app.merge_timeline_entries.clone())
                 };
-                app.spawn_task("生成 YouTube 時間軸", move |tx, _pause| {
+                app.spawn_task("生成 YouTube 時間軸與 CC 字幕", move |tx, _pause| {
                     let mut items = match custom_entries {
                         Some(entries) => apply_custom_timeline(&entries),
                         None => collect_timeline_items(&input_dir, include_photos)?,
                     };
                     if items.is_empty() {
-                        return Err("目前清單中沒有可生成時間軸的素材。".to_string());
+                        return Err("目前清單中沒有可生成時間軸與字幕的素材。".to_string());
                     }
                     let (chapters, text) = probe_and_generate_youtube_timeline(
                         &ffprobe,
@@ -258,48 +259,80 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         photo_dur,
                         tz,
                     );
+                    let (cue_count, srt) = generate_youtube_cc_srt(&items, photo_dur, tz);
                     let _ = tx.send(WorkerMessage::TimelineGenerated(text));
+                    let _ = tx.send(WorkerMessage::CcSrtGenerated(srt));
                     Ok(format!(
-                        "已預先生成 YouTube 時間軸（共 {} 段｜時區：{}）",
+                        "已預先生成 YT 時間軸（{} 段）與 CC 字幕（{} 條｜時區：{}）",
                         chapters.len(),
+                        cue_count,
                         tz.display_label()
                     ))
                 });
             }
         });
 
-        if !app.merge_timeline_preview.is_empty() {
+        if !app.merge_timeline_preview.is_empty() || !app.merge_cc_preview.is_empty() {
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
-                ui.strong("YT 時間軸預覽")
-                    .on_hover_text("可直接複製貼到 YouTube 說明欄，點時間即可跳轉。");
-                if ui.small_button("複製").clicked() {
-                    ui.ctx().copy_text(app.merge_timeline_preview.clone());
-                    app.logs.push("已複製 YouTube 時間軸至剪貼簿。".to_string());
-                }
-                if ui.small_button("存檔 .txt").clicked() {
-                    let out_mp4 = PathBuf::from(app.merge_output_path.trim());
-                    let tl_path = default_timeline_path_for_video(&out_mp4);
-                    match write_timeline_file(&tl_path, &app.merge_timeline_preview) {
-                        Ok(()) => app.logs.push(format!(
-                            "已儲存 YouTube 時間軸：{}",
-                            tl_path.display()
-                        )),
-                        Err(err) => app.logs.push(format!("儲存時間軸失敗：{err}")),
+                ui.selectable_value(&mut app.merge_preview_show_cc, false, "YT 時間軸")
+                    .on_hover_text("可直接複製貼到 YouTube 說明欄（含相機、時間範圍、時區與跳轉章節）。");
+                ui.selectable_value(&mut app.merge_preview_show_cc, true, "CC 字幕 (.srt)")
+                    .on_hover_text("可直接上傳 YouTube Studio 的即時時間與相機資訊 CC 字幕檔。");
+                ui.separator();
+                if !app.merge_preview_show_cc {
+                    if ui.small_button("複製").clicked() {
+                        ui.ctx().copy_text(app.merge_timeline_preview.clone());
+                        app.logs.push("已複製 YouTube 時間軸至剪貼簿。".to_string());
                     }
-                }
-                if ui.small_button("清除").clicked() {
-                    app.merge_timeline_preview.clear();
+                    if ui.small_button("存檔 .txt").clicked() {
+                        let out_mp4 = PathBuf::from(app.merge_output_path.trim());
+                        let tl_path = default_timeline_path_for_video(&out_mp4);
+                        match write_timeline_file(&tl_path, &app.merge_timeline_preview) {
+                            Ok(()) => app.logs.push(format!(
+                                "已儲存 YouTube 時間軸：{}",
+                                tl_path.display()
+                            )),
+                            Err(err) => app.logs.push(format!("儲存時間軸失敗：{err}")),
+                        }
+                    }
+                    if ui.small_button("清除").clicked() {
+                        app.merge_timeline_preview.clear();
+                    }
+                } else {
+                    if ui.small_button("複製").clicked() {
+                        ui.ctx().copy_text(app.merge_cc_preview.clone());
+                        app.logs.push("已複製 YouTube CC 字幕至剪貼簿。".to_string());
+                    }
+                    if ui.small_button("存檔 .srt").clicked() {
+                        let out_mp4 = PathBuf::from(app.merge_output_path.trim());
+                        let cc_path = default_cc_path_for_video(&out_mp4);
+                        match write_cc_file(&cc_path, &app.merge_cc_preview) {
+                            Ok(()) => app.logs.push(format!(
+                                "已儲存 YouTube CC 字幕：{}",
+                                cc_path.display()
+                            )),
+                            Err(err) => app.logs.push(format!("儲存 CC 字幕失敗：{err}")),
+                        }
+                    }
+                    if ui.small_button("清除").clicked() {
+                        app.merge_cc_preview.clear();
+                    }
                 }
             });
             egui::ScrollArea::vertical()
                 .id_salt("yt_timeline_preview_scroll")
-                .max_height(130.0)
+                .max_height(150.0)
                 .show(ui, |ui| {
+                    let target_text = if app.merge_preview_show_cc {
+                        &mut app.merge_cc_preview
+                    } else {
+                        &mut app.merge_timeline_preview
+                    };
                     ui.add(
-                        egui::TextEdit::multiline(&mut app.merge_timeline_preview)
+                        egui::TextEdit::multiline(target_text)
                             .desired_width(f32::INFINITY)
-                            .desired_rows(5)
+                            .desired_rows(6)
                             .code_editor(),
                     );
                 });

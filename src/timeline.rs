@@ -1,7 +1,8 @@
 //! YouTube 說明欄時間軸（章節）生成與跨平台時區轉換模組（零外部依賴）。
 //!
-//! - 支援於時間軸合併完成時自動輸出，亦支援在排序清單階段直接依原始 MP4 預先生成。
-//! - 每一章節內容為對應片段之拍攝時間（優先取自 `creation_time` 並換算至指定時區，
+//! - 支援於時間軸合併完成時自動輸出，亦支援在排序清單階段直接依原始 MP4／照片預先生成。
+//! - 說明欄上方自動彙整「拍攝相機（單台統一標明／多台逐段標註）」、「拍攝時間範圍」與「標註時區」。
+//! - 每一章節內容為對應片段之開始拍攝時間（優先取自 `creation_time` 並換算至指定時區，
 //!   若無則自動回退至 Insta360 檔名時間戳）。
 //! - 時區預設為 `Auto`（自動偵測電腦目前時區），亦可手動指定任意 UTC 偏移。
 
@@ -49,10 +50,20 @@ impl TimezoneOption {
             }
         }
     }
+
+    /// 產生適合寫入 YouTube 說明欄標頭的時區描述（例如 `UTC+08:00（台北 / 香港 / 新加坡）`）。
+    pub fn description_label(self) -> String {
+        let resolved = self.resolve_offset_minutes();
+        let offset_str = format_utc_offset(resolved);
+        if let Some((_, city)) = COMMON_TIMEZONES.iter().find(|(off, _)| *off == resolved) {
+            format!("{offset_str}（{city}）")
+        } else {
+            offset_str
+        }
+    }
 }
 
 /// 常用時區選項（偏移分鐘數與代表地區）。
-#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 pub const COMMON_TIMEZONES: &[(i32, &str)] = &[
     (-8 * 60, "洛杉磯 / 溫哥華"),
     (-5 * 60, "紐約 / 多倫多"),
@@ -286,6 +297,35 @@ pub fn parse_iso8601_to_unix_secs(raw: &str) -> Option<i64> {
     Some(local_secs - tz_offset_secs)
 }
 
+/// 將檔名本地時間戳（`YYYYMMDD_HHMMSS`）依目標時區偏移（分鐘）解析為 Unix 秒數。
+pub fn parse_filename_timestamp_to_unix_secs(ts: &str, offset_minutes: i32) -> Option<i64> {
+    if ts.len() != 15 || ts.as_bytes()[8] != b'_' {
+        return None;
+    }
+    let d = &ts[0..8];
+    let t = &ts[9..15];
+    if !d.bytes().all(|b| b.is_ascii_digit()) || !t.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let year: i32 = d[0..4].parse().ok()?;
+    let month: u32 = d[4..6].parse().ok()?;
+    let day: u32 = d[6..8].parse().ok()?;
+    let hour: i64 = t[0..2].parse().ok()?;
+    let minute: i64 = t[2..4].parse().ok()?;
+    let second: i64 = t[4..6].parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=60).contains(&second)
+    {
+        return None;
+    }
+    let days = days_from_civil(year, month, day);
+    let local_secs = days * 86_400 + hour * 3600 + minute * 60 + second;
+    Some(local_secs - (offset_minutes as i64) * 60)
+}
+
 /// 將 Unix 秒數加上目標時區偏移（分鐘）格式化為 `YYYY-MM-DD HH:MM:SS`。
 pub fn format_unix_secs_in_offset(unix_secs: i64, offset_minutes: i32) -> String {
     let shifted = unix_secs + (offset_minutes as i64) * 60;
@@ -318,15 +358,47 @@ pub fn format_filename_timestamp(ts: &str) -> Option<String> {
     None
 }
 
-/// 依素材之 `creation_time`、檔名時間戳與指定時區，產生該片段的拍攝時間顯示標籤。
-pub fn format_item_shoot_time(item: &TimelineItem, tz: TimezoneOption) -> String {
-    let offset_mins = tz.resolve_offset_minutes();
+/// 計算單一時間軸項目於合併影片中的實際播放長度（秒）。
+pub fn resolve_item_duration_secs(item: &TimelineItem, default_photo_duration_secs: f64) -> f64 {
+    match item.kind {
+        TimelineItemKind::Photo => item
+            .photo_duration_override
+            .unwrap_or(default_photo_duration_secs)
+            .max(0.0),
+        TimelineItemKind::Video => item
+            .media_info
+            .as_ref()
+            .and_then(|i| i.duration_secs)
+            .unwrap_or(0.0)
+            .max(0.0),
+    }
+}
+
+/// 解析單一素材的「開始拍攝時間」（Unix 秒數）。
+///
+/// Insta360 檔名與 `creation_time` 皆為「開始錄影時間」且無暫停錄影功能，
+/// 因此後續推算 CC 字幕與拍攝時間範圍皆以此值為基準。
+pub fn resolve_item_start_unix_secs(item: &TimelineItem, offset_minutes: i32) -> Option<i64> {
     if let Some(ref info) = item.media_info {
         if let Some(ref ct) = info.creation_time {
             if let Some(unix) = parse_iso8601_to_unix_secs(ct) {
-                return format_unix_secs_in_offset(unix, offset_mins);
+                return Some(unix);
             }
         }
+    }
+    if let Some(ref ts) = item.timestamp {
+        if let Some(unix) = parse_filename_timestamp_to_unix_secs(ts, offset_minutes) {
+            return Some(unix);
+        }
+    }
+    None
+}
+
+/// 依素材之 `creation_time`、檔名時間戳與指定時區，產生該片段的拍攝時間顯示標籤。
+pub fn format_item_shoot_time(item: &TimelineItem, tz: TimezoneOption) -> String {
+    let offset_mins = tz.resolve_offset_minutes();
+    if let Some(unix) = resolve_item_start_unix_secs(item, offset_mins) {
+        return format_unix_secs_in_offset(unix, offset_mins);
     }
     if let Some(ref ts) = item.timestamp {
         if let Some(formatted) = format_filename_timestamp(ts) {
@@ -340,29 +412,125 @@ pub fn format_item_shoot_time(item: &TimelineItem, tz: TimezoneOption) -> String
         .unwrap_or_else(|| "未知片段".to_string())
 }
 
-/// 由已探測完畢的時間軸素材清單計算章節並產生 YouTube 說明欄時間軸文字。
+/// 取得素材的相機顯示名稱（優先 `camera_model`，其次 `camera_make`）。
+pub fn item_camera_name(item: &TimelineItem) -> Option<String> {
+    let info = item.media_info.as_ref()?;
+    if let Some(ref model) = info.camera_model {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    if let Some(ref make) = info.camera_make {
+        let trimmed = make.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    None
+}
+
+/// 彙整所有素材的相機清單與是否全數來自同一台相機。
+struct CameraSummary {
+    /// 出現過的不重複相機名稱（依出現順序）。
+    unique_names: Vec<String>,
+    /// 若全部來自同一台相機，組合詳細說明（含廠牌與韌體）。
+    single_camera_detail: Option<String>,
+}
+
+fn summarize_cameras(items: &[TimelineItem]) -> CameraSummary {
+    let mut unique_names: Vec<String> = Vec::new();
+    let mut first_make: Option<String> = None;
+    let mut first_software: Option<String> = None;
+
+    for item in items {
+        if let Some(name) = item_camera_name(item) {
+            if !unique_names.iter().any(|existing| existing == &name) {
+                unique_names.push(name);
+            }
+            if let Some(ref info) = item.media_info {
+                if first_make.is_none() {
+                    first_make = info.camera_make.clone();
+                }
+                if first_software.is_none() {
+                    first_software = info.camera_software.clone();
+                }
+            }
+        }
+    }
+
+    let single_camera_detail = if unique_names.len() == 1 {
+        let model = &unique_names[0];
+        let mut extras = Vec::new();
+        if let Some(ref make) = first_make {
+            if !model.to_ascii_lowercase().contains(&make.to_ascii_lowercase()) {
+                extras.push(make.clone());
+            }
+        }
+        if let Some(ref sw) = first_software {
+            extras.push(format!("韌體 {sw}"));
+        }
+        if extras.is_empty() {
+            Some(model.clone())
+        } else {
+            Some(format!("{model}（{}）", extras.join("，")))
+        }
+    } else {
+        None
+    };
+
+    CameraSummary {
+        unique_names,
+        single_camera_detail,
+    }
+}
+
+/// 格式化涵蓋時間範圍：若起訖為同一天，終點僅顯示 `HH:MM:SS` 以保持簡潔。
+fn format_time_range(min_unix: i64, max_unix: i64, offset_minutes: i32) -> String {
+    let start_str = format_unix_secs_in_offset(min_unix, offset_minutes);
+    let end_str = format_unix_secs_in_offset(max_unix, offset_minutes);
+    if start_str == end_str {
+        return start_str;
+    }
+    if start_str.len() >= 19 && end_str.len() >= 19 && start_str[0..10] == end_str[0..10] {
+        format!("{start_str} ～ {}", &end_str[11..19])
+    } else {
+        format!("{start_str} ～ {end_str}")
+    }
+}
+
+/// 由已探測完畢的時間軸素材清單計算章節並產生 YouTube 說明欄時間軸文字（含相機、時間範圍與時區標頭）。
 pub fn generate_youtube_timeline(
     items: &[TimelineItem],
     default_photo_duration_secs: f64,
     tz: TimezoneOption,
 ) -> (Vec<TimelineChapter>, String) {
+    let offset_mins = tz.resolve_offset_minutes();
+    let cam_summary = summarize_cameras(items);
+    let multi_camera = cam_summary.unique_names.len() > 1;
+
     let mut chapters = Vec::with_capacity(items.len());
     let mut cursor = 0.0f64;
+    let mut min_unix: Option<i64> = None;
+    let mut max_unix: Option<i64> = None;
 
     for item in items {
-        let dur = match item.kind {
-            TimelineItemKind::Photo => item
-                .photo_duration_override
-                .unwrap_or(default_photo_duration_secs)
-                .max(0.0),
-            TimelineItemKind::Video => item
-                .media_info
-                .as_ref()
-                .and_then(|i| i.duration_secs)
-                .unwrap_or(0.0)
-                .max(0.0),
-        };
-        let label = format_item_shoot_time(item, tz);
+        let dur = resolve_item_duration_secs(item, default_photo_duration_secs);
+        if let Some(start_unix) = resolve_item_start_unix_secs(item, offset_mins) {
+            let end_unix = match item.kind {
+                TimelineItemKind::Video => start_unix + dur.round() as i64,
+                TimelineItemKind::Photo => start_unix,
+            };
+            min_unix = Some(min_unix.map_or(start_unix, |m| m.min(start_unix)));
+            max_unix = Some(max_unix.map_or(end_unix, |m| m.max(end_unix)));
+        }
+
+        let mut label = format_item_shoot_time(item, tz);
+        if multi_camera {
+            if let Some(cam) = item_camera_name(item) {
+                label = format!("{label} [{cam}]");
+            }
+        }
         chapters.push(TimelineChapter {
             start_secs: cursor,
             duration_secs: dur,
@@ -371,8 +539,22 @@ pub fn generate_youtube_timeline(
         cursor += dur;
     }
 
-    let use_hours = cursor >= 3600.0;
     let mut text = String::new();
+    // 說明欄標頭：拍攝相機、拍攝時間範圍、標註時區
+    if let Some(ref single) = cam_summary.single_camera_detail {
+        text.push_str(&format!("拍攝相機：{single}\n"));
+    } else if !cam_summary.unique_names.is_empty() {
+        text.push_str(&format!("拍攝相機：{}\n", cam_summary.unique_names.join("、")));
+    }
+    if let (Some(lo), Some(hi)) = (min_unix, max_unix) {
+        text.push_str(&format!(
+            "拍攝時間範圍：{}\n",
+            format_time_range(lo, hi, offset_mins)
+        ));
+    }
+    text.push_str(&format!("標註時區：{}\n\n", tz.description_label()));
+
+    let use_hours = cursor >= 3600.0;
     for ch in &chapters {
         let ts = format_yt_timestamp(ch.start_secs, use_hours);
         text.push_str(&format!("{ts} {}\n", ch.label));
@@ -380,9 +562,8 @@ pub fn generate_youtube_timeline(
     (chapters, text)
 }
 
-/// 針對已排序的時間軸素材清單即時呼叫 `ffprobe` 取得時長與拍攝時間，預先生成 YouTube 時間軸。
-///
-/// 適用於尚未執行合併（或只需根據原始 MP4 清單產生跳轉時間軸）之情境。
+/// 針對已排序的時間軸素材清單即時呼叫 `ffprobe`（與內建 JPEG EXIF 解析）取得時長、拍攝時間與相機資訊，
+/// 預先生成 YouTube 說明欄時間軸。
 pub fn probe_and_generate_youtube_timeline(
     ffprobe_bin: &str,
     items: &mut [TimelineItem],
@@ -390,8 +571,7 @@ pub fn probe_and_generate_youtube_timeline(
     tz: TimezoneOption,
 ) -> (Vec<TimelineChapter>, String) {
     for item in items.iter_mut() {
-        if item.kind == TimelineItemKind::Video && item.media_info.is_none() && item.path.is_file()
-        {
+        if item.media_info.is_none() && item.path.is_file() {
             if let Ok(info) = probe_source_media(ffprobe_bin, &item.path) {
                 item.media_info = Some(info);
             }
@@ -493,13 +673,17 @@ mod tests {
     }
 
     #[test]
-    fn generates_youtube_timeline_short_and_long_formats() {
+    fn generates_youtube_timeline_with_single_camera_header_range_and_timezone() {
         let items = vec![
             TimelineItem {
                 path: PathBuf::from("IMG_20270101_130900_00_034.jpg"),
                 kind: TimelineItemKind::Photo,
                 timestamp: Some("20270101_130900".to_string()),
-                media_info: None,
+                media_info: Some(SourceMediaInfo {
+                    camera_make: Some("Arashi Vision".to_string()),
+                    camera_model: Some("Insta360 X5".to_string()),
+                    ..Default::default()
+                }),
                 photo_duration_override: Some(5.0),
             },
             TimelineItem {
@@ -509,6 +693,9 @@ mod tests {
                 media_info: Some(SourceMediaInfo {
                     duration_secs: Some(125.4),
                     creation_time: Some("2027-01-01T06:39:07.000000Z".to_string()),
+                    camera_make: Some("Arashi Vision".to_string()),
+                    camera_model: Some("Insta360 X5".to_string()),
+                    camera_software: Some("v1.13.21_build1".to_string()),
                     ..Default::default()
                 }),
                 photo_duration_override: None,
@@ -520,6 +707,8 @@ mod tests {
                 media_info: Some(SourceMediaInfo {
                     duration_secs: Some(40.0),
                     creation_time: Some("2027-01-01T07:00:00.000000Z".to_string()),
+                    camera_make: Some("Arashi Vision".to_string()),
+                    camera_model: Some("Insta360 X5".to_string()),
                     ..Default::default()
                 }),
                 photo_duration_override: None,
@@ -529,25 +718,31 @@ mod tests {
         let (chapters, text) =
             generate_youtube_timeline(&items, 5.0, TimezoneOption::FixedOffsetMinutes(8 * 60));
         assert_eq!(chapters.len(), 3);
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "00:00 2027-01-01 13:09:00");
-        assert_eq!(lines[1], "00:05 2027-01-01 14:39:07");
-        assert_eq!(lines[2], "02:10 2027-01-01 15:00:00");
+        assert!(text.contains("拍攝相機：Insta360 X5（Arashi Vision，韌體 v1.13.21_build1）"));
+        assert!(text.contains("拍攝時間範圍：2027-01-01 13:09:00 ～ 15:00:40"));
+        assert!(text.contains("標註時區：UTC+08:00（台北 / 香港 / 新加坡）"));
+        assert!(text.contains("00:00 2027-01-01 13:09:00\n"));
+        assert!(text.contains("00:05 2027-01-01 14:39:07\n"));
+        assert!(text.contains("02:10 2027-01-01 15:00:00\n"));
 
         // 切換至東京時區 (UTC+9) 驗證 creation_time 會隨之換算
         let (_, tokyo_text) =
             generate_youtube_timeline(&items, 5.0, TimezoneOption::FixedOffsetMinutes(9 * 60));
+        assert!(tokyo_text.contains("標註時區：UTC+09:00（東京 / 首爾）"));
         assert!(tokyo_text.contains("00:05 2027-01-01 15:39:07"));
         assert!(tokyo_text.contains("02:10 2027-01-01 16:00:00"));
+    }
 
-        // 驗證超過 1 小時自動切換為 HH:MM:SS
-        let long_items = vec![
+    #[test]
+    fn annotates_each_chapter_when_multiple_cameras_are_mixed() {
+        let items = vec![
             TimelineItem {
                 path: PathBuf::from("VID_20270101_100000_00_001.mp4"),
                 kind: TimelineItemKind::Video,
                 timestamp: Some("20270101_100000".to_string()),
                 media_info: Some(SourceMediaInfo {
                     duration_secs: Some(3665.0),
+                    camera_model: Some("Insta360 X5".to_string()),
                     ..Default::default()
                 }),
                 photo_duration_override: None,
@@ -558,16 +753,17 @@ mod tests {
                 timestamp: Some("20270101_110105".to_string()),
                 media_info: Some(SourceMediaInfo {
                     duration_secs: Some(10.0),
+                    camera_model: Some("Insta360 X4".to_string()),
                     ..Default::default()
                 }),
                 photo_duration_override: None,
             },
         ];
         let (_, long_text) =
-            generate_youtube_timeline(&long_items, 5.0, TimezoneOption::FixedOffsetMinutes(0));
-        let long_lines: Vec<&str> = long_text.lines().collect();
-        assert_eq!(long_lines[0], "00:00:00 2027-01-01 10:00:00");
-        assert_eq!(long_lines[1], "01:01:05 2027-01-01 11:01:05");
+            generate_youtube_timeline(&items, 5.0, TimezoneOption::FixedOffsetMinutes(0));
+        assert!(long_text.contains("拍攝相機：Insta360 X5、Insta360 X4"));
+        assert!(long_text.contains("00:00:00 2027-01-01 10:00:00 [Insta360 X5]"));
+        assert!(long_text.contains("01:01:05 2027-01-01 11:01:05 [Insta360 X4]"));
     }
 
     #[test]

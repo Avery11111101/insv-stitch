@@ -8,6 +8,7 @@ use std::process::ExitCode;
 mod cli;
 mod config;
 mod encoding;
+mod exif_reader;
 mod ffmpeg_rules;
 #[cfg(feature = "gui")]
 mod gui;
@@ -23,6 +24,7 @@ mod sdk;
 mod spatial_media;
 mod staging;
 mod state;
+mod subtitle;
 mod timeline;
 
 /// 在 Windows GUI Release 版（`windows_subsystem = "windows"`）中，

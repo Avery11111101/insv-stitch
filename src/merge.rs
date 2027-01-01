@@ -28,6 +28,7 @@ use crate::probe::{probe_source_media, resolve_tool_path, verify_output_media, S
 use crate::scanner::parse_filename_timestamp;
 use crate::spatial_media::has_gspherical_uuid_box;
 use crate::staging::{commit_output_file, new_job_id, JobTempDir};
+use crate::subtitle::{default_cc_path_for_video, generate_youtube_cc_srt, write_cc_file};
 use crate::timeline::{
     default_timeline_path_for_video, generate_youtube_timeline, write_timeline_file,
     TimezoneOption,
@@ -87,7 +88,9 @@ pub struct MergeOptions {
     pub custom_items: Option<Vec<CustomTimelineEntry>>,
     /// 是否於合併時自動輸出 YouTube 說明欄時間軸（`_timeline.txt`）。
     pub export_youtube_timeline: bool,
-    /// 時間軸拍攝時間所使用的時區（預設自動偵測電腦時區）。
+    /// 是否於合併時自動輸出 YouTube CC 字幕檔（`_cc.srt`）。
+    pub export_youtube_cc: bool,
+    /// 時間軸與 CC 字幕所使用的時區（預設自動偵測電腦時區）。
     pub timeline_timezone: TimezoneOption,
 }
 
@@ -131,6 +134,9 @@ pub struct MergeReport {
     #[cfg_attr(not(feature = "gui"), allow(dead_code))]
     pub youtube_timeline: Option<String>,
     pub timeline_file_path: Option<PathBuf>,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub youtube_cc_srt: Option<String>,
+    pub cc_file_path: Option<PathBuf>,
 }
 
 /// 依據待拼接的來源清單，預先產生將輸出於 `output_dir` 的時間軸項目，並依拍攝時間自動排序。
@@ -662,6 +668,20 @@ where
         } else {
             None
         };
+        let yt_cc_preview = if options.export_youtube_cc {
+            let (cue_count, srt) = generate_youtube_cc_srt(
+                &items,
+                options.photo_duration_secs,
+                options.timeline_timezone,
+            );
+            log(&format!(
+                "💬 [dry-run] 預計輸出 YouTube CC 字幕（共 {cue_count} 條｜時區：{}）",
+                options.timeline_timezone.display_label()
+            ));
+            Some(srt)
+        } else {
+            None
+        };
         log(&format!(
             "[dry-run] 預計合併 {video_count} 支影片、{photo_count} 張照片（完整轉碼 {to_transcode}、僅音軌統一 {planned_audio_only}）→ {}",
             options.output_path.display()
@@ -679,6 +699,8 @@ where
             has_spherical_metadata: None,
             youtube_timeline: yt_preview,
             timeline_file_path: None,
+            youtube_cc_srt: yt_cc_preview,
+            cc_file_path: None,
         }));
     }
 
@@ -972,6 +994,31 @@ where
         (None, None)
     };
 
+    let (youtube_cc_srt, cc_file_path) = if options.export_youtube_cc {
+        let (cue_count, srt) = generate_youtube_cc_srt(
+            &items,
+            options.photo_duration_secs,
+            options.timeline_timezone,
+        );
+        let cc_path = default_cc_path_for_video(&options.output_path);
+        match write_cc_file(&cc_path, &srt) {
+            Ok(()) => {
+                log(&format!(
+                    "💬 已輸出 YouTube CC 字幕（共 {cue_count} 條｜時區：{}）：{}",
+                    options.timeline_timezone.display_label(),
+                    cc_path.display()
+                ));
+                (Some(srt), Some(cc_path))
+            }
+            Err(err) => {
+                log(&format!("⚠️ 寫入 YouTube CC 字幕警告：{err}"));
+                (Some(srt), None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+
     on_progress(ProgressUpdate {
         stage: "合併完成".to_string(),
         current_item: merged_name,
@@ -999,6 +1046,8 @@ where
         has_spherical_metadata: spherical,
         youtube_timeline,
         timeline_file_path,
+        youtube_cc_srt,
+        cc_file_path,
     }))
 }
 

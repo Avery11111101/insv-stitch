@@ -470,6 +470,8 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 .on_hover_text(tip::TIP_MERGE_PREFER_GPU);
             ui.checkbox(&mut app.merge_export_timeline, "輸出 YT 時間軸")
                 .on_hover_text(tip::TIP_MERGE_EXPORT_TIMELINE);
+            ui.checkbox(&mut app.merge_export_cc, "輸出 YT CC 字幕")
+                .on_hover_text(tip::TIP_MERGE_EXPORT_CC);
             ui.checkbox(&mut app.merge_dry_run, "模擬預覽")
                 .on_hover_text(tip::TIP_MERGE_DRY_RUN);
         });
@@ -524,6 +526,7 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     dry_run: app.merge_dry_run,
                     custom_items,
                     export_youtube_timeline: app.merge_export_timeline,
+                    export_youtube_cc: app.merge_export_cc,
                     timeline_timezone: app.merge_timezone,
                 };
                 app.spawn_task("時間軸合併", move |tx, pause| {
@@ -546,6 +549,9 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         MergeOutcome::Completed(report) => {
                             if let Some(ref tl) = report.youtube_timeline {
                                 let _ = tx.send(WorkerMessage::TimelineGenerated(tl.clone()));
+                            }
+                            if let Some(ref srt) = report.youtube_cc_srt {
+                                let _ = tx.send(WorkerMessage::CcSrtGenerated(srt.clone()));
                             }
                             let missing_note = if report.skipped_missing.is_empty() {
                                 String::new()

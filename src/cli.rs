@@ -8,6 +8,7 @@ use crate::probe::check_ffprobe_available;
 use crate::scanner::{detect_sd_camera_dirs, filter_by_time_range, is_ascii_path, scan_directory};
 use crate::sdk::probe_sdk_capabilities;
 use crate::staging::{clean_orphan_jobs, get_free_space_bytes};
+use crate::subtitle::{generate_youtube_cc_srt, write_cc_file};
 use crate::timeline::{
     parse_timezone_option, probe_and_generate_youtube_timeline, write_timeline_file, TimezoneOption,
 };
@@ -101,6 +102,7 @@ pub fn run() -> Result<(), String> {
             let prefer_gpu = !rest.iter().any(|a| a == "--cpu-only");
             let dry_run = rest.iter().any(|a| a == "--dry-run");
             let export_youtube_timeline = !rest.iter().any(|a| a == "--no-timeline");
+            let export_youtube_cc = !rest.iter().any(|a| a == "--no-cc");
             let timeline_timezone = match find_flag_value(rest, "--timezone") {
                 Some(raw) => parse_timezone_option(raw)?,
                 None => TimezoneOption::Auto,
@@ -115,6 +117,7 @@ pub fn run() -> Result<(), String> {
                 dry_run,
                 custom_items: None,
                 export_youtube_timeline,
+                export_youtube_cc,
                 timeline_timezone,
             };
             let report = run_timeline_merge(&cfg, &options, |msg| println!("{msg}"))?;
@@ -136,6 +139,9 @@ pub fn run() -> Result<(), String> {
             );
             if let Some(ref tl_path) = report.timeline_file_path {
                 println!("🕒 YouTube 時間軸檔案：{}", tl_path.display());
+            }
+            if let Some(ref cc_path) = report.cc_file_path {
+                println!("💬 YouTube CC 字幕檔：{}", cc_path.display());
             }
             if !report.skipped_missing.is_empty() {
                 println!(
@@ -184,6 +190,15 @@ pub fn run() -> Result<(), String> {
             if let Some(out_path) = find_flag_value(rest, "--output").map(PathBuf::from) {
                 write_timeline_file(&out_path, &text)?;
                 println!("✅ 已寫入時間軸檔案：{}", out_path.display());
+            }
+            if let Some(cc_path) = find_flag_value(rest, "--cc-output").map(PathBuf::from) {
+                let (cue_count, srt) =
+                    generate_youtube_cc_srt(&items, photo_duration_secs, tz);
+                write_cc_file(&cc_path, &srt)?;
+                println!(
+                    "✅ 已寫入 YouTube CC 字幕檔（共 {cue_count} 條）：{}",
+                    cc_path.display()
+                );
             }
             Ok(())
         }
@@ -419,7 +434,7 @@ fn print_usage() {
     println!("                     [--colorplus] [--coolingshell] [--accessory-type <N>]");
     println!("                     [--disable-cuda] [--soft-encode] [--soft-decode] [--accel auto|cpu]");
     println!("                     [--image-type jpg|png] [--image-sequence-dir <目錄>] [--export-frame-index <區間>]");
-    println!("  insv-stitch merge [--input <目錄>] [--output <merged.mp4>] [--include-photos] [--photo-duration <秒>] [--force-sdr] [--cpu-only] [--timezone <auto|+08:00>] [--no-timeline] [--dry-run]");
-    println!("  insv-stitch timeline [--input <目錄>] [--output <timeline.txt>] [--include-photos] [--photo-duration <秒>] [--timezone <auto|+08:00>]");
+    println!("  insv-stitch merge [--input <目錄>] [--output <merged.mp4>] [--include-photos] [--photo-duration <秒>] [--force-sdr] [--cpu-only] [--timezone <auto|+08:00>] [--no-timeline] [--no-cc] [--dry-run]");
+    println!("  insv-stitch timeline [--input <目錄>] [--output <timeline.txt>] [--cc-output <cc.srt>] [--include-photos] [--photo-duration <秒>] [--timezone <auto|+08:00>]");
     println!("  insv-stitch clean-tmp [--config config.json]     清理孤兒暫存資料夾");
 }

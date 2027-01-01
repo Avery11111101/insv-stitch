@@ -35,6 +35,7 @@ pub(crate) fn spawn_auto_stitch_and_merge(
             Some(app.merge_timeline_entries.clone())
         },
         export_youtube_timeline: app.merge_export_timeline,
+        export_youtube_cc: app.merge_export_cc,
         timeline_timezone: app.merge_timezone,
     };
 
@@ -116,6 +117,9 @@ pub(crate) fn spawn_auto_stitch_and_merge(
             MergeOutcome::Completed(report) => {
                 if let Some(ref tl) = report.youtube_timeline {
                     let _ = tx.send(WorkerMessage::TimelineGenerated(tl.clone()));
+                }
+                if let Some(ref srt) = report.youtube_cc_srt {
+                    let _ = tx.send(WorkerMessage::CcSrtGenerated(srt.clone()));
                 }
                 let missing_note = if report.skipped_missing.is_empty() {
                     String::new()

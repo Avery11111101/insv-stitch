@@ -168,8 +168,10 @@ pub(crate) const TIP_COLOR_GRADING: &str =
 pub(crate) const TIP_TIMELINE_EDITOR: &str =
     "載入資料夾素材後可自由調整合併順序（上移／下移）、剔除特定片段，以及個別設定每張照片停留秒數。";
 pub(crate) const TIP_MERGE_EXPORT_TIMELINE: &str =
-    "勾選後將於合併完成時自動在輸出 MP4 旁產生 YouTube 說明欄章節時間軸（_timeline.txt），內容為每段拍攝時間。";
+    "勾選後將於合併完成時自動在輸出 MP4 旁產生 YouTube 說明欄時間軸（_timeline.txt），上方標明拍攝相機、時間範圍與時區，下方列出各段跳轉時間。";
+pub(crate) const TIP_MERGE_EXPORT_CC: &str =
+    "勾選後將於合併完成時自動在輸出 MP4 旁產生 YouTube CC 字幕檔（_cc.srt），依各段開始拍攝時間每秒即時推算當下時間，並顯示相機種類、快門、光圈、ISO、解析度等詳細資訊。";
 pub(crate) const TIP_MERGE_TIMEZONE: &str =
-    "設定 YouTube 時間軸中拍攝時間的顯示時區：預設「自動」會依電腦系統時區換算，亦可手動選擇其他時區。";
+    "設定 YouTube 時間軸與 CC 字幕中拍攝時間的顯示時區：預設「自動」會依電腦系統時區換算，亦可手動選擇其他時區。";
 pub(crate) const TIP_PREGENERATE_TIMELINE: &str =
-    "不需等待合併完成，直接依目前排序清單（或來源目錄的原始 MP4）探測時長與拍攝時間，立即產生可貼至 YouTube 說明欄的跳轉時間軸。";
+    "不需等待合併完成，直接依目前排序清單（或來源目錄的原始 MP4／照片）探測時長、拍攝時間與相機資訊，立即產生 YouTube 說明欄時間軸與 CC 字幕（.srt）。";

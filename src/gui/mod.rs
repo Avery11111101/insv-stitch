@@ -46,6 +46,7 @@ pub(crate) enum WorkerMessage {
     ScannedFiles(Vec<PathBuf>),
     AutoMergeReady(Vec<PathBuf>, bool),
     TimelineGenerated(String),
+    CcSrtGenerated(String),
     PathsPicked(PickerTarget, Vec<PathBuf>),
     Finished(Result<String, String>),
 }
@@ -92,8 +93,11 @@ pub struct InsvStitchApp {
     pub(crate) merge_prefer_gpu: bool,
     pub(crate) merge_dry_run: bool,
     pub(crate) merge_export_timeline: bool,
+    pub(crate) merge_export_cc: bool,
     pub(crate) merge_timezone: TimezoneOption,
     pub(crate) merge_timeline_preview: String,
+    pub(crate) merge_cc_preview: String,
+    pub(crate) merge_preview_show_cc: bool,
     pub(crate) merge_timeline_entries: Vec<CustomTimelineEntry>,
 
     // 設定文字欄位暫存（便於直接編輯路徑與數值）
@@ -198,8 +202,11 @@ impl InsvStitchApp {
             merge_prefer_gpu: true,
             merge_dry_run: false,
             merge_export_timeline: true,
+            merge_export_cc: true,
             merge_timezone: TimezoneOption::Auto,
             merge_timeline_preview: String::new(),
+            merge_cc_preview: String::new(),
+            merge_preview_show_cc: false,
             merge_timeline_entries: Vec::new(),
             output_size_text,
             bitrate_text,
@@ -393,6 +400,9 @@ impl InsvStitchApp {
                     }
                     WorkerMessage::TimelineGenerated(text) => {
                         self.merge_timeline_preview = text;
+                    }
+                    WorkerMessage::CcSrtGenerated(srt) => {
+                        self.merge_cc_preview = srt;
                     }
                     WorkerMessage::PathsPicked(target, paths) => picked_batches.push((target, paths)),
                     WorkerMessage::Finished(res) => {

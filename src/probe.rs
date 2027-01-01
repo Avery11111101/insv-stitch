@@ -1,6 +1,7 @@
 //! 透過 `ffprobe` 驗證輸出檔與 360° 空間媒體中繼資料（Spherical Metadata）。
 
 use crate::encoding::decode_output;
+use crate::exif_reader::read_jpeg_exif;
 use crate::process_util::command_no_window;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,13 @@ pub struct SourceMediaInfo {
     pub audio_codec: Option<String>,
     pub audio_sample_rate: Option<u32>,
     pub audio_channels: Option<u32>,
+    pub camera_make: Option<String>,
+    pub camera_model: Option<String>,
+    pub camera_software: Option<String>,
+    pub exposure_time: Option<String>,
+    pub f_number: Option<String>,
+    pub iso: Option<u32>,
+    pub focal_length: Option<String>,
 }
 
 impl SourceMediaInfo {
@@ -219,12 +227,53 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
         .and_then(|d| d.as_str())
         .and_then(|s| s.parse::<f64>().ok());
 
-    let creation_time = val
+    let format_tags = val
         .get("format")
         .and_then(|f| f.get("tags"))
-        .and_then(|t| t.get("creation_time"))
-        .and_then(|c| c.as_str())
-        .map(|s| s.to_string());
+        .and_then(|t| t.as_object());
+
+    let creation_time = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["creation_time"]));
+    let mut camera_make = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["com.apple.quicktime.make", "make"]));
+    let mut camera_model = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["com.apple.quicktime.model", "model"]));
+    let mut camera_software = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["com.apple.quicktime.software", "software"]));
+    let mut exposure_time = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["exposure_time", "shutter_speed"]));
+    let mut f_number = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["f_number", "aperture"]));
+    let mut iso = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["iso", "iso_speed"]))
+        .and_then(|s| s.parse::<u32>().ok());
+    let mut focal_length = format_tags
+        .and_then(|tags| find_tag_ci(tags, &["focal_length"]));
+
+    // 若為 JPEG 照片，使用內建純 Rust EXIF 解析器補齊相機型號、快門、光圈、ISO 與焦距
+    if let Some(exif) = read_jpeg_exif(source) {
+        if camera_make.is_none() {
+            camera_make = exif.make;
+        }
+        if camera_model.is_none() {
+            camera_model = exif.model;
+        }
+        if camera_software.is_none() {
+            camera_software = exif.software;
+        }
+        if exposure_time.is_none() {
+            exposure_time = exif.exposure_time;
+        }
+        if f_number.is_none() {
+            f_number = exif.f_number;
+        }
+        if iso.is_none() {
+            iso = exif.iso;
+        }
+        if focal_length.is_none() {
+            focal_length = exif.focal_length;
+        }
+    }
 
     Ok(SourceMediaInfo {
         width,
@@ -245,7 +294,31 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
         audio_codec,
         audio_sample_rate,
         audio_channels,
+        camera_make,
+        camera_model,
+        camera_software,
+        exposure_time,
+        f_number,
+        iso,
+        focal_length,
     })
+}
+
+/// 大小寫不敏感搜尋 `ffprobe` `format.tags` 欄位。
+fn find_tag_ci(tags: &serde_json::Map<String, serde_json::Value>, keys: &[&str]) -> Option<String> {
+    for target in keys {
+        for (k, v) in tags {
+            if k.eq_ignore_ascii_case(target) {
+                if let Some(s) = v.as_str() {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        return Some(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 /// `ffprobe` 檢查結果摘要。
