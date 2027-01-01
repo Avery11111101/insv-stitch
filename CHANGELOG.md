@@ -1,0 +1,35 @@
+# 更新日誌（Changelog）
+
+本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
+
+## v0.3.0（開發中）
+- `src/sdk.rs` 與 `doctor` 新增 MediaSDK 3.2.0 硬體加速能力解析（`-disable_cuda`、`-enable_soft_encode`、`-enable_soft_decode`、`-image_processing_accel`），執行拼接時明確傳入 `-image_processing_accel auto`（舊版 SDK 自動略過），並為 Windows 執行補上 `CREATE_NO_WINDOW`。
+- 新增 `src/merge_encoder.rs`：將 GPU 編碼器偵測升級為「實際初始化探測」（`probe_encoder_usable`），並自動搭配硬體解碼（`-hwaccel cuda` / `videotoolbox` / `qsv` / `d3d11va`）與編碼器速度／畫質調校參數（NVENC `-preset p4`、AMF `-quality speed`、QSV `-preset veryfast`、CPU `-threads 0`）；若硬體解碼在個別素材失敗，自動回退 CPU 解碼搭配 GPU 編碼重試。
+- 新增 `src/gui/monitor.rs`：背景零依賴系統資源監控，於 GUI 底部即時顯示 CPU %、RAM 使用量與 GPU 使用率／VRAM（Windows NVIDIA 顯卡透過 `nvidia-smi` 讀取）。
+- `src/merge.rs` 轉碼與探測呼叫補上 Windows `CREATE_NO_WINDOW`，避免從 GUI 執行時閃出黑框，並在日誌中明確標註無損拼接（`concat -c copy`）為純磁碟複製不佔用 GPU。
+- GUI 改採步驟卡片式直觀排版，移除介面上的 CLI 旗標字樣，並於底部加入即時進度條、目前步驟、已耗時與預估剩餘時間（ETA）。
+- `src/pipeline.rs` 與 `src/merge.rs` 新增 `run_batch_with_progress` / `run_timeline_merge_with_progress` 即時日誌與進度回報。
+- 新增 `src/gui/datetime_picker.rs`：提供起始／結束時間的日期與時間互動選取彈窗（套用後仍可手動修改）；`src/gui/dialog.rs` 支援同時選取多個素材檔案（`選多檔...`）並可於清單逐筆移除；設定頁解析度與碼率加上 `預設...` 快速選單。
+- GUI Windows Release 版預設隱藏啟動時的終端機視窗（`windows_subsystem = "windows"`），並在從終端機帶參數執行 CLI 子指令時自動透過 `AttachConsole` 附加父層終端機。
+- 新增 `src/gui/dialog.rs`：零外部依賴的原生資料夾／檔案瀏覽對話框（Windows PowerShell `CREATE_NO_WINDOW`、macOS `osascript`、Linux `zenity`），並於掃描、時間軸合併與設定頁所有路徑欄位加上瀏覽按鈕。
+- 新增 `src/gui/tooltips.rs`：為所有欄位、按鈕、四種拼接演算法優缺點、HDR 模式、MediaSDK 申請與解壓常見位置（`bin/MediaSDKTest.exe`、`bin/models`）及全部轉檔功能加入滑鼠懸停說明。
+- 新增 `src/merge.rs` 與 `merge` 子指令：支援依拍攝時間合併多段 `.mp4`、HDR/SDR 混剪偵測與 `--force-sdr` 統一轉 SDR、GPU 優先 / CPU 回退轉碼，以及可選照片插播（`--include-photos` / `--photo-duration`）。
+- 新增可選 `--features gui` 之 `eframe` / `egui` 極簡平面桌面介面（無陰影、無圓角、隨視窗縮放），內含環境健檢、掃描轉檔、時間軸合併、設定四大頁籤與即時執行日誌，並完整保留 CLI 子指令。
+- 更新 `.github/workflows/release.yml`：同步編譯並發佈 Windows x64 與 macOS arm64 的「純 CLI 版」與「GUI+CLI 版」共 4 個壓縮包。
+- `src/probe.rs` 新增 `codec_name` 與 `fps` 解析，供時間軸合併精準判斷是否需要重新轉碼。
+
+## v0.2.0（開發中）
+- 新增跨平台 macOS 支援（`config.macos.example.json` 與 macOS 預設路徑）與 `hdr_mode` / `enable_10bit` 設定。
+- 新增 `MediaSDKTest -help` 執行前指令能力驗證：於 `doctor`、`stitch --dry-run` 與正式轉檔時自動檢查 `-enable_10bit`、HDR 與 Dolby Vision 旗標是否可執行，不支援時明確提示並安全略過。
+- `ffprobe` 探測與驗證新增色彩空間與位元深度摘要（例如 `8-bit SDR (bt709)`、`10-bit HDR (bt2020nc / arib-std-b67)`）。
+- 新增 `THIRD_PARTY_NOTICES.md` 記錄 `google/spatial-media` Apache 2.0 授權聲明。
+- 修正 `src/sdk.rs`：關閉 FlowState 時明確傳入 `-disable_flowstate`（對齊 MediaSDK 3.2.0）。
+- 支援 `output_size: null` 自動依原素材解析度換算 2:1 全景輸出尺寸，並自動依副檔名輸出 `.jpg` / `.mp4`。
+- 支援重複指定多個 `--input` 與依檔名時間戳之 `--from` / `--to` 時間段篩選。
+- 新增 `src/metadata.rs`：整合 `ExifTool` 保留相機資訊與照片 `XMP-GPano`，以及 `google/spatial-media` 注入 YouTube 360° 球面標籤。
+
+## v0.1.0（雛形）
+- 建立模組化 Rust 專案骨架與 `config.example.json`。
+- 實作 SD 卡偵測、純 ASCII 暫存隔離、三層清理與同磁碟機 `rename` 回寫機制。
+- 實作 `MediaSDKTest.exe` CLI 參數組裝（含 `--dry-run` 預覽）與 `ffprobe` 球面中繼資料檢查。
+- 實作 `state.json` 斷點續傳紀錄與 CP950 安全解碼。

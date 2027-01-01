@@ -155,43 +155,31 @@ cargo run -- clean-tmp
 ### 規劃中版本與功能
 - [ ] **v0.3.x：GUI 實機體驗調校**
   - 依實測回饋微調視窗排版與即時轉檔進度顯示（含逐行即時串流 SDK 與 FFmpeg 日誌）。
-- [ ] **v0.4.0：畫質與色彩進階校驗**
+- [ ] **v0.4.0：除錯與日誌診斷（最優先）**
+  - 整合 `--debug`、`--log_level`（`verbose | info | warning | error | fatal`）與 `--log_file [file]`。
+  - 協助確認 MediaSDK 內部 CUDA / NVENC / NVDEC 是否確實啟用，或是否靜默回退 CPU。
+- [ ] **v0.5.0：畫質增強與配件補償**
+  - 整合 `-enable_colorplus`（ColorPlus 色彩增強）。
+  - 整合 `-enable_coolingshell`（散熱殼偵測矯正）。
+  - 整合 `-camera_accessory_type`（保護鏡／潛水殼等鏡頭配件類型補償，對應 SDK `common.h`）。
+- [ ] **v0.6.0：硬體加速手動切換（容錯用）**
+  - 開放 `-disable_cuda`（手動停用 CUDA）。
+  - 開放 `-enable_soft_encode` / `-enable_soft_decode`（強制改用 CPU 軟編碼／軟解碼）。
+  - 開放 `-image_processing_accel cpu`（手動由 `auto` 切回 `cpu`）。
+- [ ] **v0.7.0：輸出格式與影格序列**
+  - 支援 `-image_type png`（無損照片輸出）。
+  - 整合 `-image_sequence_dir` 與 `-export_frame_index`（依影格區間／間隔匯出圖片序列，例如 `20-50-30`）。
+- [ ] **v0.8.0：進階調色參數（11 項）**
+  - 光影類（`-100` ~ `100`）：`-exposure`、`-highlights`、`-shadows`、`-contrast`、`-brightness`、`-blackpoint`。
+  - 色彩類（`-100` ~ `100`）：`-saturation`、`-vibrance`、`-warmth`、`-tint`。
+  - 細節類（`0` ~ `100`）：`-definition`。
+- [ ] **v0.9.0：畫質與色彩進階校驗**
   - 完成 `optflow` / `aistitch` / `-enable_stitchfusion` 接縫與畫質對比實測。
   - 針對 HDR 轉 SDR 導入更精準的色彩映射（`zscale` / `tonemap` 可選濾鏡偵測與自動回退）。
   - 於 macOS M 系列實機驗證 `-enable_10bit` 與 Dolby Vision 匯出旗標。
-- [ ] **v0.5.0：批次排程與時間軸微調**
+- [ ] **v0.10.0：批次排程與時間軸微調**
   - 支援 GUI 拖曳調整時間軸順序、單張照片個別停留秒數與片段剔除。
 
 ## 更新日誌
 
-### v0.3.0（開發中）
-- `src/sdk.rs` 與 `doctor` 新增 MediaSDK 3.2.0 硬體加速能力解析（`-disable_cuda`、`-enable_soft_encode`、`-enable_soft_decode`、`-image_processing_accel`），執行拼接時明確傳入 `-image_processing_accel auto`（舊版 SDK 自動略過），並為 Windows 執行補上 `CREATE_NO_WINDOW`。
-- 新增 `src/merge_encoder.rs`：將 GPU 編碼器偵測升級為「實際初始化探測」（`probe_encoder_usable`），並自動搭配硬體解碼（`-hwaccel cuda` / `videotoolbox` / `qsv` / `d3d11va`）與編碼器速度／畫質調校參數（NVENC `-preset p4`、AMF `-quality speed`、QSV `-preset veryfast`、CPU `-threads 0`）；若硬體解碼在個別素材失敗，自動回退 CPU 解碼搭配 GPU 編碼重試。
-- 新增 `src/gui/monitor.rs`：背景零依賴系統資源監控，於 GUI 底部即時顯示 CPU %、RAM 使用量與 GPU 使用率／VRAM（Windows NVIDIA 顯卡透過 `nvidia-smi` 讀取）。
-- `src/merge.rs` 轉碼與探測呼叫補上 Windows `CREATE_NO_WINDOW`，避免從 GUI 執行時閃出黑框，並在日誌中明確標註無損拼接（`concat -c copy`）為純磁碟複製不佔用 GPU。
-- GUI 改採步驟卡片式直觀排版，移除介面上的 CLI 旗標字樣，並於底部加入即時進度條、目前步驟、已耗時與預估剩餘時間（ETA）。
-- `src/pipeline.rs` 與 `src/merge.rs` 新增 `run_batch_with_progress` / `run_timeline_merge_with_progress` 即時日誌與進度回報。
-- 新增 `src/gui/datetime_picker.rs`：提供起始／結束時間的日期與時間互動選取彈窗（套用後仍可手動修改）；`src/gui/dialog.rs` 支援同時選取多個素材檔案（`選多檔...`）並可於清單逐筆移除；設定頁解析度與碼率加上 `預設...` 快速選單。
-- GUI Windows Release 版預設隱藏啟動時的終端機視窗（`windows_subsystem = "windows"`），並在從終端機帶參數執行 CLI 子指令時自動透過 `AttachConsole` 附加父層終端機。
-- 新增 `src/gui/dialog.rs`：零外部依賴的原生資料夾／檔案瀏覽對話框（Windows PowerShell `CREATE_NO_WINDOW`、macOS `osascript`、Linux `zenity`），並於掃描、時間軸合併與設定頁所有路徑欄位加上瀏覽按鈕。
-- 新增 `src/gui/tooltips.rs`：為所有欄位、按鈕、四種拼接演算法優缺點、HDR 模式、MediaSDK 申請與解壓常見位置（`bin/MediaSDKTest.exe`、`bin/models`）及全部轉檔功能加入滑鼠懸停說明。
-- 新增 `src/merge.rs` 與 `merge` 子指令：支援依拍攝時間合併多段 `.mp4`、HDR/SDR 混剪偵測與 `--force-sdr` 統一轉 SDR、GPU 優先 / CPU 回退轉碼，以及可選照片插播（`--include-photos` / `--photo-duration`）。
-- 新增可選 `--features gui` 之 `eframe` / `egui` 極簡平面桌面介面（無陰影、無圓角、隨視窗縮放），內含環境健檢、掃描轉檔、時間軸合併、設定四大頁籤與即時執行日誌，並完整保留 CLI 子指令。
-- 更新 `.github/workflows/release.yml`：同步編譯並發佈 Windows x64 與 macOS arm64 的「純 CLI 版」與「GUI+CLI 版」共 4 個壓縮包。
-- `src/probe.rs` 新增 `codec_name` 與 `fps` 解析，供時間軸合併精準判斷是否需要重新轉碼。
-
-### v0.2.0（開發中）
-- 新增跨平台 macOS 支援（`config.macos.example.json` 與 macOS 預設路徑）與 `hdr_mode` / `enable_10bit` 設定。
-- 新增 `MediaSDKTest -help` 執行前指令能力驗證：於 `doctor`、`stitch --dry-run` 與正式轉檔時自動檢查 `-enable_10bit`、HDR 與 Dolby Vision 旗標是否可執行，不支援時明確提示並安全略過。
-- `ffprobe` 探測與驗證新增色彩空間與位元深度摘要（例如 `8-bit SDR (bt709)`、`10-bit HDR (bt2020nc / arib-std-b67)`）。
-- 新增 `THIRD_PARTY_NOTICES.md` 記錄 `google/spatial-media` Apache 2.0 授權聲明。
-- 修正 `src/sdk.rs`：關閉 FlowState 時明確傳入 `-disable_flowstate`（對齊 MediaSDK 3.2.0）。
-- 支援 `output_size: null` 自動依原素材解析度換算 2:1 全景輸出尺寸，並自動依副檔名輸出 `.jpg` / `.mp4`。
-- 支援重複指定多個 `--input` 與依檔名時間戳之 `--from` / `--to` 時間段篩選。
-- 新增 `src/metadata.rs`：整合 `ExifTool` 保留相機資訊與照片 `XMP-GPano`，以及 `google/spatial-media` 注入 YouTube 360° 球面標籤。
-
-### v0.1.0（雛形）
-- 建立模組化 Rust 專案骨架與 `config.example.json`。
-- 實作 SD 卡偵測、純 ASCII 暫存隔離、三層清理與同磁碟機 `rename` 回寫機制。
-- 實作 `MediaSDKTest.exe` CLI 參數組裝（含 `--dry-run` 預覽）與 `ffprobe` 球面中繼資料檢查。
-- 實作 `state.json` 斷點續傳紀錄與 CP950 安全解碼。
+完整版本更新紀錄已獨立維護於 [CHANGELOG.md](CHANGELOG.md)。
