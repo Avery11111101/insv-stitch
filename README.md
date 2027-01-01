@@ -130,7 +130,7 @@ cargo run -- clean-tmp
 - `src/probe.rs`：`ffprobe` 來源解析度、幀率、編碼、色彩空間自動探測、2:1 換算與 360° 球面中繼資料檢測
 - `src/metadata.rs`：`ExifTool` 相機 EXIF / `XMP-GPano` 補寫與 `google/spatial-media` YouTube 360° 球面標籤注入
 - `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查、GPU/CPU 編碼器偵測與照片插播轉段
-- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／檔案瀏覽對話框）與 `tooltips.rs`（全功能懸停說明）
+- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）與 `tooltips.rs`（全功能懸停說明）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄
 - `src/pipeline.rs`：四層轉檔管線編排
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼
@@ -164,6 +164,9 @@ cargo run -- clean-tmp
 ## 更新日誌
 
 ### v0.3.0（開發中）
+- GUI 改採步驟卡片式直觀排版，移除介面上的 CLI 旗標字樣，並於底部加入即時進度條、目前步驟、已耗時與預估剩餘時間（ETA）。
+- `src/pipeline.rs` 與 `src/merge.rs` 新增 `run_batch_with_progress` / `run_timeline_merge_with_progress` 即時日誌與進度回報。
+- 新增 `src/gui/datetime_picker.rs`：提供起始／結束時間的日期與時間互動選取彈窗（套用後仍可手動修改）；`src/gui/dialog.rs` 支援同時選取多個素材檔案（`選多檔...`）並可於清單逐筆移除；設定頁解析度與碼率加上 `預設...` 快速選單。
 - GUI Windows Release 版預設隱藏啟動時的終端機視窗（`windows_subsystem = "windows"`），並在從終端機帶參數執行 CLI 子指令時自動透過 `AttachConsole` 附加父層終端機。
 - 新增 `src/gui/dialog.rs`：零外部依賴的原生資料夾／檔案瀏覽對話框（Windows PowerShell `CREATE_NO_WINDOW`、macOS `osascript`、Linux `zenity`），並於掃描、時間軸合併與設定頁所有路徑欄位加上瀏覽按鈕。
 - 新增 `src/gui/tooltips.rs`：為所有欄位、按鈕、四種拼接演算法優缺點、HDR 模式、MediaSDK 申請與解壓常見位置（`bin/MediaSDKTest.exe`、`bin/models`）及全部轉檔功能加入滑鼠懸停說明。

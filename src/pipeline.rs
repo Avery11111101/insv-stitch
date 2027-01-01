@@ -21,6 +21,7 @@ use crate::state::StateStore;
 use std::path::{Path, PathBuf};
 
 /// 即時進度回報資訊（供 GUI 進度條與預估剩餘時間使用）。
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct ProgressUpdate {
     pub stage: String,

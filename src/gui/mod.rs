@@ -1,32 +1,40 @@
 //! 桌面圖形介面（以 `eframe` / `egui` 實作，僅在 `--features gui` 啟用時編譯）。
 //!
-//! 保留完整 CLI 能力：不帶參數或執行 `insv-stitch gui` 時啟動視窗，
-//! 其餘子指令（`doctor`、`scan`、`stitch`、`merge`、`clean-tmp`）仍可直接於終端機執行。
+//! 以直觀的卡片式工作流程呈現（非 CLI 指令包裝）：
+//! - 即時進度條、目前步驟、已耗時間與預估剩餘時間（ETA）
+//! - 來源支援資料夾與多檔選取、日期時間互動選取器
+//! - 所有路徑與常用參數皆支援「手動輸入 + 按鈕選取」
+//! - 仍保留完整 CLI 子指令能力
 
+mod datetime_picker;
 mod dialog;
 mod tooltips;
 mod views_ops;
 
 use crate::config::AppConfig;
-use dialog::{pick_path, PickerKind, PickerTarget};
+use crate::pipeline::ProgressUpdate;
+use datetime_picker::{DateTimePickerState, DateTimeTarget};
+use dialog::{pick_paths, PickerKind, PickerTarget};
 use eframe::egui;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::Instant;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ActiveTab {
-    Doctor,
     Stitch,
     Merge,
+    Doctor,
     Settings,
 }
 
 pub(crate) enum WorkerMessage {
     Log(String),
+    Progress(ProgressUpdate),
     DoctorLines(Vec<String>),
     ScannedFiles(Vec<PathBuf>),
-    PathPicked(PickerTarget, PathBuf),
+    PathsPicked(PickerTarget, Vec<PathBuf>),
     Finished(Result<String, String>),
 }
 
@@ -38,14 +46,16 @@ pub struct InsvStitchApp {
     // Doctor 頁籤狀態
     pub(crate) doctor_lines: Vec<String>,
 
-    // Scan / Stitch 頁籤狀態
+    // 掃描與批次轉檔頁籤狀態
     pub(crate) scan_input: String,
+    pub(crate) manual_sources: Vec<PathBuf>,
     pub(crate) filter_from: String,
     pub(crate) filter_to: String,
     pub(crate) stitch_dry_run: bool,
     pub(crate) scanned_files: Vec<PathBuf>,
+    pub(crate) dt_picker: DateTimePickerState,
 
-    // Merge 頁籤狀態
+    // 時間軸合併頁籤狀態
     pub(crate) merge_input_dir: String,
     pub(crate) merge_output_path: String,
     pub(crate) merge_include_photos: bool,
@@ -59,7 +69,10 @@ pub struct InsvStitchApp {
     pub(crate) bitrate_text: String,
     pub(crate) spatial_media_text: String,
 
-    // 背景任務與日誌
+    // 即時進度與背景任務
+    pub(crate) progress: Option<ProgressUpdate>,
+    pub(crate) task_started_at: Option<Instant>,
+    pub(crate) last_task_summary: Option<String>,
     pub(crate) logs: Vec<String>,
     pub(crate) busy: bool,
     rx: Option<Receiver<WorkerMessage>>,
@@ -86,15 +99,17 @@ impl InsvStitchApp {
             .unwrap_or_default();
 
         Self {
-            active_tab: ActiveTab::Doctor,
+            active_tab: ActiveTab::Stitch,
             config_path,
             config,
             doctor_lines: Vec::new(),
             scan_input: String::new(),
+            manual_sources: Vec::new(),
             filter_from: String::new(),
             filter_to: String::new(),
             stitch_dry_run: true,
             scanned_files: Vec::new(),
+            dt_picker: DateTimePickerState::default(),
             merge_input_dir,
             merge_output_path,
             merge_include_photos: false,
@@ -105,7 +120,10 @@ impl InsvStitchApp {
             output_size_text,
             bitrate_text,
             spatial_media_text,
-            logs: vec!["ℹ️ 已啟動 insv-stitch 桌面介面（同時保留完整 CLI 子指令）。".to_string()],
+            progress: None,
+            task_started_at: None,
+            last_task_summary: None,
+            logs: vec!["ℹ️ 已啟動 insv-stitch 桌面工作台。建議先在「環境檢查」確認 MediaSDK 狀態，再開始掃描轉檔。".to_string()],
             busy: false,
             rx: None,
         }
@@ -122,6 +140,14 @@ impl InsvStitchApp {
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.busy = true;
+        self.task_started_at = Some(Instant::now());
+        self.progress = Some(ProgressUpdate {
+            stage: format!("準備執行：{title}"),
+            current_item: String::new(),
+            completed: 0,
+            total: 0,
+            fraction: 0.0,
+        });
         self.logs.push(format!("▶️ 開始：{title}"));
         thread::spawn(move || {
             let result = f(tx.clone());
@@ -138,22 +164,51 @@ impl InsvStitchApp {
         self.rx = Some(rx);
         self.busy = true;
         thread::spawn(move || {
-            let result = match pick_path(&kind) {
-                Some(path) => {
-                    let msg = format!("已選取路徑：{}", path.display());
-                    let _ = tx.send(WorkerMessage::PathPicked(target, path));
-                    Ok(msg)
-                }
-                None => Ok("已取消選取路徑".to_string()),
+            let paths = pick_paths(&kind);
+            let result = if paths.is_empty() {
+                Ok("已取消選取路徑".to_string())
+            } else if paths.len() == 1 {
+                let msg = format!("已選取路徑：{}", paths[0].display());
+                let _ = tx.send(WorkerMessage::PathsPicked(target, paths));
+                Ok(msg)
+            } else {
+                let msg = format!("已同時選取 {} 個檔案", paths.len());
+                let _ = tx.send(WorkerMessage::PathsPicked(target, paths));
+                Ok(msg)
             };
             let _ = tx.send(WorkerMessage::Finished(result));
         });
     }
 
-    fn apply_picked_path(&mut self, target: PickerTarget, path: PathBuf) {
+    fn apply_picked_paths(&mut self, target: PickerTarget, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        if target == PickerTarget::ScanSource {
+            if paths.len() > 1 {
+                self.manual_sources = paths;
+                self.scan_input = self
+                    .manual_sources
+                    .iter()
+                    .map(|p| p.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("; ");
+            } else {
+                let only = paths[0].clone();
+                if only.is_file() {
+                    self.manual_sources = vec![only.clone()];
+                } else {
+                    self.manual_sources.clear();
+                }
+                self.scan_input = only.to_string_lossy().into_owned();
+            }
+            return;
+        }
+
+        let path = paths[0].clone();
         let text = path.to_string_lossy().into_owned();
         match target {
-            PickerTarget::ScanSource => self.scan_input = text,
+            PickerTarget::ScanSource => unreachable!(),
             PickerTarget::MergeInputDir => self.merge_input_dir = text,
             PickerTarget::MergeOutputFile => self.merge_output_path = text,
             PickerTarget::SdkExePath => self.config.sdk_exe_path = path,
@@ -169,30 +224,81 @@ impl InsvStitchApp {
 
     fn poll_worker(&mut self) {
         let mut done = false;
-        let mut picked = Vec::new();
+        let mut picked_batches = Vec::new();
         if let Some(ref rx) = self.rx {
             while let Ok(msg) = rx.try_recv() {
                 match msg {
                     WorkerMessage::Log(line) => self.logs.push(line),
+                    WorkerMessage::Progress(p) => self.progress = Some(p),
                     WorkerMessage::DoctorLines(lines) => self.doctor_lines = lines,
                     WorkerMessage::ScannedFiles(files) => self.scanned_files = files,
-                    WorkerMessage::PathPicked(target, path) => picked.push((target, path)),
+                    WorkerMessage::PathsPicked(target, paths) => picked_batches.push((target, paths)),
                     WorkerMessage::Finished(res) => {
                         match res {
-                            Ok(summary) => self.logs.push(format!("✅ {summary}")),
-                            Err(err) => self.logs.push(format!("❌ {err}")),
+                            Ok(summary) => {
+                                self.last_task_summary = Some(format!("✅ {summary}"));
+                                self.logs.push(format!("✅ {summary}"));
+                            }
+                            Err(err) => {
+                                self.last_task_summary = Some(format!("❌ {err}"));
+                                self.logs.push(format!("❌ {err}"));
+                            }
                         }
                         done = true;
                     }
                 }
             }
         }
-        for (target, path) in picked {
-            self.apply_picked_path(target, path);
+        for (target, paths) in picked_batches {
+            self.apply_picked_paths(target, paths);
         }
         if done {
             self.busy = false;
             self.rx = None;
+            self.task_started_at = None;
+            self.progress = None;
+        }
+    }
+
+    fn show_progress_bar(&self, ui: &mut egui::Ui) {
+        if let Some(ref p) = self.progress {
+            let elapsed = self
+                .task_started_at
+                .map(|t| t.elapsed().as_secs_f64())
+                .unwrap_or(0.0);
+            let eta_text = if p.completed > 0 && p.total > p.completed {
+                let per_item = elapsed / p.completed as f64;
+                let remain = per_item * (p.total - p.completed) as f64;
+                format!("預估剩餘 {}", format_duration(remain))
+            } else if p.total > 0 {
+                "正在估算剩餘時間...".to_string()
+            } else {
+                "處理中...".to_string()
+            };
+
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.strong(&p.stage);
+                    if !p.current_item.is_empty() {
+                        ui.label(format!("｜{}", p.current_item));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(format!("已耗時 {}｜{eta_text}", format_duration(elapsed)));
+                    });
+                });
+                let bar = if p.total > 0 {
+                    egui::ProgressBar::new(p.fraction.clamp(0.0, 1.0))
+                        .show_percentage()
+                        .animate(true)
+                        .text(format!("{} / {}（{:.0}%）", p.completed, p.total, p.fraction * 100.0))
+                } else {
+                    egui::ProgressBar::new(0.0).animate(true).text("分析／執行中...")
+                };
+                ui.add(bar);
+            });
+        } else if let Some(ref summary) = self.last_task_summary {
+            ui.label(summary);
         }
     }
 }
@@ -204,19 +310,29 @@ impl eframe::App for InsvStitchApp {
             ctx.request_repaint();
         }
 
+        if let Some((target, new_value)) = self.dt_picker.show(ctx) {
+            let val = new_value.unwrap_or_default();
+            match target {
+                DateTimeTarget::From => self.filter_from = val,
+                DateTimeTarget::To => self.filter_to = val,
+            }
+        }
+
         egui::TopBottomPanel::top("top_nav").show(ctx, |ui| {
             ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.heading("insv-stitch 360° 自動拼接工作台");
+            ui.horizontal_wrapped(|ui| {
+                ui.heading("insv-stitch 360° 工作台");
                 ui.separator();
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Doctor, "🩺 環境健檢");
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Stitch, "🎬 掃描與轉檔");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Stitch, "🎬 拼接轉檔");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Merge, "🎞️ 時間軸合併");
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "⚙️ 設定");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Doctor, "🩺 環境檢查");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "⚙️ 路徑與畫質設定");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.busy {
                         ui.spinner();
-                        ui.label("執行中...");
+                        ui.label("任務執行中");
+                    } else {
+                        ui.label("就緒");
                     }
                 });
             });
@@ -225,11 +341,13 @@ impl eframe::App for InsvStitchApp {
 
         egui::TopBottomPanel::bottom("log_panel")
             .resizable(true)
-            .default_height(180.0)
+            .default_height(175.0)
             .show(ctx, |ui| {
+                self.show_progress_bar(ui);
+                ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    ui.strong("執行日誌");
-                    if ui.button("清除日誌").clicked() {
+                    ui.strong("處理紀錄");
+                    if ui.button("清除").clicked() {
                         self.logs.clear();
                     }
                 });
@@ -244,12 +362,24 @@ impl eframe::App for InsvStitchApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| match self.active_tab {
-                ActiveTab::Doctor => views_ops::show_doctor_tab(self, ui),
                 ActiveTab::Stitch => views_ops::show_stitch_tab(self, ui),
                 ActiveTab::Merge => views_ops::show_merge_tab(self, ui),
+                ActiveTab::Doctor => views_ops::show_doctor_tab(self, ui),
                 ActiveTab::Settings => views_ops::show_settings_tab(self, ui),
             });
         });
+    }
+}
+
+fn format_duration(secs: f64) -> String {
+    let total = secs.max(0.0).round() as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h} 時 {m:02} 分 {s:02} 秒")
+    } else {
+        format!("{m:02}:{s:02}")
     }
 }
 
@@ -257,19 +387,19 @@ impl eframe::App for InsvStitchApp {
 pub fn run_gui() -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1024.0, 720.0])
-            .with_min_inner_size([800.0, 560.0]),
+            .with_inner_size([1060.0, 760.0])
+            .with_min_inner_size([840.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "insv-stitch 360° 自動拼接工作台",
+        "insv-stitch 360° 工作台",
         options,
         Box::new(|cc| Ok(Box::new(InsvStitchApp::new(cc)))),
     )
     .map_err(|e| format!("啟動 GUI 失敗：{e}"))
 }
 
-/// 套用極簡平面桌面風格：無圓角、無陰影、細框線，避免過度裝飾。
+/// 套用極簡平面桌面風格：無圓角、無陰影、細框線。
 fn configure_flat_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.window_shadow = egui::Shadow::NONE;
@@ -317,10 +447,9 @@ fn configure_cjk_fonts(ctx: &egui::Context) {
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
             let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "cjk".to_owned(),
-                egui::FontData::from_owned(bytes),
-            );
+            fonts
+                .font_data
+                .insert("cjk".to_owned(), egui::FontData::from_owned(bytes));
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
