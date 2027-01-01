@@ -3,6 +3,10 @@
 本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
 
 ## v0.4.0（開發中）
+- **進度預覽細項解析（Insta360 MediaSDK & FFmpeg 即時串流，`src/progress_parser.rs`）**：
+  - 修正原先 `sdk.rs` 與 `merge.rs` 僅以 `\n` 切分輸出，導致 MediaSDK（`\rprocess = XX%`）與 FFmpeg `-stats`（`\rframe=... time=... speed=...`）進度卡在緩衝區直到轉檔結束才一次輸出的問題，改為以 `\r`/`\n` 即時串流切分並針對 MediaSDK 無尾端換行格式即時 flush。
+  - 即時解析 MediaSDK 百分比／階段提示與 FFmpeg `frame`、`fps`、`time`、`size`、`bitrate`、`speed`，依來源或時間軸總時長自動換算單檔細項百分比，並將細項進度平滑併入整體總進度與連續 ETA 估算（純進度列不再洗版文字紀錄區）。
+  - GUI 進度預覽區新增第二層細項進度條（顯示如 `Insta360 SDK 64%` 或 `FFmpeg 42%｜00:12 / 00:30｜48.5 fps｜1.62x｜25.0 MB`）。
 - **合併後 360° 球面標籤自動補打與純 Rust 內建注入器（`src/spatial_media.rs`）**：
   - 修正 FFmpeg 合併後 `ffprobe` 寬鬆字串比對容易誤判而漏打 360° 標籤的問題，改由 `has_gspherical_uuid_box` 直接檢查 MP4 視訊軌是否真的具備 YouTube 認可的 `GSpherical` UUID box（`ffcc8263-f855-4a93-8814-587a02521fdd`）。
   - 修正 `src/metadata.rs` 呼叫外部 `google/spatial-media` 時相對路徑失效的問題，並內建零 Python 依賴的純 Rust Spatial Media V1 注入器（支援 `faststart` `stco`/`co64` 偏移修正與 >4 GiB 大檔串流寫入）作為自動備援，完成後二次驗證確保 360° 標籤一定存在。

@@ -136,7 +136,8 @@ cargo run -- clean-tmp
 - `src/merge_encoder.rs`：FFmpeg GPU 編碼器實際可用性探測（VideoToolbox / NVENC / AMF / QSV）、硬體解碼（`-hwaccel`）、安全上限與速度／相容調校參數
 - `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`views_advanced.rs`（進階 SDK 設定、11 項調色滑桿與時間軸微調編輯器）、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）、`updater.rs`（GitHub 正式版／預發佈版自動檢查與手動更新入口）與 `tooltips.rs`（全功能懸停說明）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄（含暫停待續傳標記 `mark_pending`）
-- `src/pipeline.rs`：四層轉檔管線編排（支援即時進度回報與中途暫停／續傳）
+- `src/pipeline.rs`：四層轉檔管線編排（支援即時進度回報、SDK 細項進度與中途暫停／續傳）
+- `src/progress_parser.rs`：Insta360 MediaSDK 與 FFmpeg `-stats` 串流（`\r`/`\n`）即時進度解析器（百分比、時間軸、FPS、倍速、輸出大小與碼率）
 - `src/process_util.rs`：統一封裝外部子行程呼叫（Windows 套用 `CREATE_NO_WINDOW` 消除閃爍黑框）
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼
 
@@ -164,6 +165,7 @@ cargo run -- clean-tmp
 - [x] **自動化拼接＋時間軸合併與設定未存檔提醒**：新增「拼接完成後自動依序合成單一 360° MP4」選項（先跳轉時間軸合併自動排序確認、0%～70% 為多檔轉檔、70%～100% 為合併與 360° 標籤補寫）；時間軸支援 `.jpg` / `.jpeg` / `.png` 360° 照片；離開設定頁時若尚未儲存會彈窗提醒。
 - [x] **輸出完整性防護與 FFmpeg 智慧規則引擎**：強化斷點續傳驗證（僅在實際目標檔存在且非空時略過，避免切換 `.jpg`/`.png` 或刪檔後漏轉）、同名去重命名、照片 PNG 失敗自動降級 JPG 與批次成功／略過／失敗統計；新增 `src/ffmpeg_rules.rs` 因應缺檔自動對接替代檔／安全略過、音軌缺失補靜音與僅音軌統一（視訊無損）、純 10-bit 影片免降轉保留、解析度偶數化／上限防呆、統一 `timescale=90000`、多層 GPU→CPU 自動重試鏈、Concat 失敗救援與錯誤中文診斷。
 - [x] **合併後 360° 標籤嚴格驗證／純 Rust 內建補寫 & YouTube 說明欄時間軸**：新增 `src/spatial_media.rs` 直接檢查並注入標準 `GSpherical` UUID box（無需 Python 也能自動打上 360° 標籤）；新增 `src/timeline.rs` 支援合併時勾選自動輸出與排序階段預先生成 YouTube 跳轉時間軸（以拍攝時間標註，時區預設自動偵測電腦時區並可手動切換）。
+- [x] **即時細項進度預覽（Insta360 SDK & FFmpeg 輸出解析）**：新增 `src/progress_parser.rs` 以 `\r`/`\n` 即時切分並解析 MediaSDK 百分比與 FFmpeg `-stats`（百分比、時間進度、FPS、倍速、大小、碼率），GUI 顯示總進度條＋當前檔案細項進度條與連續 ETA，且避免進度行洗版處理紀錄。
 
 ### 規劃中版本與功能（需實機驗證）
 - [ ] **實機畫質與體驗驗證**
