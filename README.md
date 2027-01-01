@@ -33,6 +33,63 @@
 - 執行 `doctor` 與 `stitch`（含 `--dry-run`）時，工具會先執行 `MediaSDKTest -help` **自動驗證該指令旗標是否真的可執行**；若本機平台或 SDK 不支援（例如在 Windows 要求 `hdr_mode: "dolby_vision"`），會明確提醒無法執行並自動略過不支援的旗標。
 - macOS 使用者可參考 `config.macos.example.json` 複製為 `config.json`。
 
+## 快速開始
+
+### 方式一：直接執行編譯完成版（Release 下載，免裝 Rust）
+
+從 GitHub Releases 下載對應平台的壓縮檔並解壓縮（內含執行檔與範例設定檔）：
+- **Windows x64**：`insv-stitch-cli-windows-x64.zip`（`insv-stitch.exe` + `config.example.json`）
+- **macOS Apple Silicon（arm64）**：`insv-stitch-cli-macos-arm64.zip`（`insv-stitch` + `config.macos.example.json`）
+
+#### Windows（PowerShell）
+
+```powershell
+# 進入解壓後的資料夾，先複製範例設定檔（或執行 init-config 自動產生）
+Copy-Item .\config.example.json .\config.json
+# 用編輯器打開 config.json，將 sdk_exe 與 models_dir 改成你本機 MediaSDK 的純英文路徑
+
+# 1. 環境健檢（檢查 MediaSDKTest.exe、models、ffprobe、ExifTool、暫存路徑與指令旗標支援）
+.\insv-stitch.exe doctor
+
+# 2. 掃描記憶卡或指定資料夾
+.\insv-stitch.exe scan
+.\insv-stitch.exe scan --input "E:\DCIM\Camera01"
+
+# 3. 預覽轉檔命令（不實際執行 MediaSDK）
+.\insv-stitch.exe stitch --dry-run
+
+# 4. 正式執行轉檔（支援多檔 --input 與時間段篩選 --from / --to）
+.\insv-stitch.exe stitch --input "E:\DCIM\Camera01"
+.\insv-stitch.exe stitch --input "C:\path\IMG_001.insp" --input "C:\path\VID_001.insv"
+.\insv-stitch.exe stitch --input "E:\DCIM\Camera01" --from "2027-01-01 13:00" --to "2027-01-01 15:00"
+
+# 5. 手動清理孤兒暫存資料夾
+.\insv-stitch.exe clean-tmp
+```
+
+#### macOS（Terminal）
+
+```bash
+# 進入解壓後的資料夾，賦予執行權限並複製 macOS 範例設定檔
+chmod +x ./insv-stitch
+cp ./config.macos.example.json ./config.json
+# 編輯 config.json，確認 sdk_exe 與 models_dir 指向本機 MediaSDK 純英文路徑
+
+# 若 macOS Gatekeeper 阻擋未簽章執行檔，可先移除隔離屬性
+xattr -d com.apple.quarantine ./insv-stitch
+
+# 1. 環境健檢與後續操作
+./insv-stitch doctor
+./insv-stitch scan --input "/Volumes/Insta360/DCIM/Camera01"
+./insv-stitch stitch --dry-run
+./insv-stitch stitch --input "/Volumes/Insta360/DCIM/Camera01"
+./insv-stitch clean-tmp
+```
+
+> 提醒：編譯完成版仍需本機備妥 Insta360 `MediaSDK`（純英文路徑）、`ffprobe`；如需完整保留相機資訊與補寫 YouTube 360° 標籤，請一併安裝 `ExifTool` 與 Python 3 + `google/spatial-media`。
+
+### 方式二：從原始碼執行（開發者）
+
 > **Windows GNU 連結器提醒**：若專案所在路徑包含中文字元，預設 GNU `ld` 無法寫入 `target/` 輸出檔。建置前請指定純英文 `CARGO_TARGET_DIR`，例如：
 >
 > ```powershell
@@ -40,28 +97,17 @@
 > cargo run -- doctor
 > ```
 
-## 快速開始
-
 ```powershell
 # 1. 產生預設設定檔 config.json（可參考 config.example.json）
 cargo run -- init-config
 
-# 2. 環境健檢（檢查 MediaSDKTest.exe、models、ffprobe 與暫存路徑）
+# 2. 環境健檢
 cargo run -- doctor
 
-# 3. 掃描記憶卡或指定資料夾
-cargo run -- scan
+# 3. 掃描 / 預覽 / 轉檔 / 清理
 cargo run -- scan --input "E:\DCIM\Camera01"
-
-# 4. 預覽轉檔命令（不實際執行 MediaSDK）
 cargo run -- stitch --dry-run
-
-# 5. 正式執行轉檔（支援多檔 --input 與時間段篩選 --from / --to）
 cargo run -- stitch --input "E:\DCIM\Camera01"
-cargo run -- stitch --input "C:\path\IMG_001.insp" --input "C:\path\VID_001.insv"
-cargo run -- stitch --input "E:\DCIM\Camera01" --from "2027-01-01 13:00" --to "2027-01-01 15:00"
-
-# 6. 手動清理孤兒暫存資料夾
 cargo run -- clean-tmp
 ```
 
