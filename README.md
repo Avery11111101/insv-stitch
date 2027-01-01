@@ -165,6 +165,7 @@ cargo run -- clean-tmp
 ## 更新日誌
 
 ### v0.3.0（開發中）
+- `src/sdk.rs` 與 `doctor` 新增 MediaSDK 3.2.0 硬體加速能力解析（`-disable_cuda`、`-enable_soft_encode`、`-enable_soft_decode`、`-image_processing_accel`），執行拼接時明確傳入 `-image_processing_accel auto`（舊版 SDK 自動略過），並為 Windows 執行補上 `CREATE_NO_WINDOW`。
 - 新增 `src/merge_encoder.rs`：將 GPU 編碼器偵測升級為「實際初始化探測」（`probe_encoder_usable`），並自動搭配硬體解碼（`-hwaccel cuda` / `videotoolbox` / `qsv` / `d3d11va`）與編碼器速度／畫質調校參數（NVENC `-preset p4`、AMF `-quality speed`、QSV `-preset veryfast`、CPU `-threads 0`）；若硬體解碼在個別素材失敗，自動回退 CPU 解碼搭配 GPU 編碼重試。
 - 新增 `src/gui/monitor.rs`：背景零依賴系統資源監控，於 GUI 底部即時顯示 CPU %、RAM 使用量與 GPU 使用率／VRAM（Windows NVIDIA 顯卡透過 `nvidia-smi` 讀取）。
 - `src/merge.rs` 轉碼與探測呼叫補上 Windows `CREATE_NO_WINDOW`，避免從 GUI 執行時閃出黑框，並在日誌中明確標註無損拼接（`concat -c copy`）為純磁碟複製不佔用 GPU。

@@ -9,11 +9,25 @@ use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 /// 由 `MediaSDKTest -help` 解析出的實際支援旗標能力。
 #[derive(Debug, Clone, Default)]
 pub struct SdkCapabilities {
     pub supported_flags: BTreeSet<String>,
     pub supports_10bit: bool,
+    /// 是否支援 `-disable_cuda`（MediaSDK 3.2.0 預設 `false`，代表 CUDA 預設開啟）。
+    pub supports_cuda_control: bool,
+    /// 是否支援 `-image_processing_accel auto|cpu`。
+    pub supports_image_processing_accel: bool,
+    /// 是否支援 `-enable_soft_encode`（預設 `false`，代表硬體編碼預設開啟）。
+    pub supports_soft_encode_toggle: bool,
+    /// 是否支援 `-enable_soft_decode`（預設 `false`，代表硬體解碼預設開啟）。
+    pub supports_soft_decode_toggle: bool,
     /// 若 SDK 有提供 HDR 相關旗標（如 `-enable_hdr`），記錄其名稱。
     pub hdr_flag: Option<String>,
     /// 若 SDK 有提供 Dolby Vision 相關旗標（如 `-enable_dolby_vision`），記錄其名稱。
@@ -57,9 +71,17 @@ pub fn parse_sdk_capabilities(help_text: &str) -> SdkCapabilities {
     }
 
     let supports_10bit = supported_flags.contains("-enable_10bit");
+    let supports_cuda_control = supported_flags.contains("-disable_cuda");
+    let supports_image_processing_accel = supported_flags.contains("-image_processing_accel");
+    let supports_soft_encode_toggle = supported_flags.contains("-enable_soft_encode");
+    let supports_soft_decode_toggle = supported_flags.contains("-enable_soft_decode");
     SdkCapabilities {
         supported_flags,
         supports_10bit,
+        supports_cuda_control,
+        supports_image_processing_accel,
+        supports_soft_encode_toggle,
+        supports_soft_decode_toggle,
         hdr_flag,
         dolby_vision_flag,
     }
@@ -71,7 +93,10 @@ pub fn probe_sdk_capabilities(sdk_exe_path: &Path) -> Result<SdkCapabilities, St
     if !sdk_exe_path.exists() {
         return Err(format!("找不到 SDK 執行檔：{}", sdk_exe_path.display()));
     }
-    let output = Command::new(sdk_exe_path)
+    let mut cmd = Command::new(sdk_exe_path);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd
         .arg("-help")
         .output()
         .map_err(|e| format!("無法執行 SDK 指令驗證（{}）：{e}", sdk_exe_path.display()))?;
@@ -254,6 +279,10 @@ pub fn build_sdk_args(
         args.push("-enable_defringe".to_string());
     }
 
+    // 明確要求影像處理使用自動硬體加速（若舊版 SDK 不支援，validate_sdk_command 會自動略過）。
+    args.push("-image_processing_accel".to_string());
+    args.push("auto".to_string());
+
     args
 }
 
@@ -269,7 +298,10 @@ pub fn run_sdk_stitch(
         ));
     }
 
-    let output = Command::new(&config.sdk_exe_path)
+    let mut cmd = Command::new(&config.sdk_exe_path);
+    #[cfg(target_os = "windows")]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let output = cmd
         .args(args)
         .output()
         .map_err(|e| format!("啟動 MediaSDK 執行檔失敗：{e}"))?;
@@ -390,5 +422,34 @@ mod tests {
         assert!(report
             .effective_args
             .contains(&"-enable_dolby_vision".to_string()));
+    }
+
+    #[test]
+    fn parses_gpu_accel_flags_and_sets_auto_accel() {
+        let help = "\
+{-inputs                 | None  | input files }\n\
+{-output                 | None  | out path }\n\
+{-disable_cuda           | false | disable cuda }\n\
+{-enable_soft_encode     | false | use soft encoder }\n\
+{-enable_soft_decode     | false | use soft decoder }\n\
+{-image_processing_accel | auto  | image_processing_accel }\n";
+        let caps = parse_sdk_capabilities(help);
+        assert!(caps.supports_cuda_control);
+        assert!(caps.supports_image_processing_accel);
+        assert!(caps.supports_soft_encode_toggle);
+        assert!(caps.supports_soft_decode_toggle);
+
+        let cfg = AppConfig::default();
+        let preset = StitchPreset::default();
+        let args = build_sdk_args(
+            &cfg,
+            &preset,
+            &OutputFormat::Mp4,
+            Some("5760x2880"),
+            Path::new("E:/DCIM/Camera01/VID_001.insv"),
+            Path::new("D:/tmp/job_4/out.mp4"),
+        );
+        assert!(args.contains(&"-image_processing_accel".to_string()));
+        assert!(args.contains(&"auto".to_string()));
     }
 }

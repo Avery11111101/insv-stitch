@@ -214,6 +214,13 @@ pub fn collect_doctor_lines(cfg: &AppConfig) -> Vec<String> {
                     if caps.supports_10bit { "✅ 支援" } else { "⚠️ 不支援（維持 8-bit）" }
                 ));
                 lines.push(format!(
+                    "  - SDK 硬體加速 (CUDA/NVENC/NVDEC): CUDA 控制={}｜硬體編碼切換={}｜硬體解碼切換={}｜影像加速={}",
+                    if caps.supports_cuda_control { "✅ 預設開啟" } else { "ℹ️ 未列出" },
+                    if caps.supports_soft_encode_toggle { "✅ 預設硬體" } else { "ℹ️ 未列出" },
+                    if caps.supports_soft_decode_toggle { "✅ 預設硬體" } else { "ℹ️ 未列出" },
+                    if caps.supports_image_processing_accel { "✅ 支援 auto" } else { "ℹ️ 未列出" },
+                ));
+                lines.push(format!(
                     "  - SDK HDR 旗標: {}",
                     caps.hdr_flag
                         .as_deref()
