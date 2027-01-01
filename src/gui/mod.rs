@@ -343,6 +343,7 @@ impl InsvStitchApp {
 
     fn poll_worker(&mut self) {
         let mut done = false;
+        let mut refresh_timeline = false;
         let mut picked_batches = Vec::new();
         if let Some(ref rx) = self.rx {
             while let Ok(msg) = rx.try_recv() {
@@ -377,7 +378,7 @@ impl InsvStitchApp {
                         }
                         self.pending_auto_merge_sources = Some(files);
                         self.pending_auto_merge_dry_run = dry_run;
-                        self.refresh_auto_merge_timeline();
+                        refresh_timeline = true;
                         self.active_tab = ActiveTab::Merge;
                     }
                     WorkerMessage::PathsPicked(target, paths) => picked_batches.push((target, paths)),
@@ -396,6 +397,9 @@ impl InsvStitchApp {
                     }
                 }
             }
+        }
+        if refresh_timeline {
+            self.refresh_auto_merge_timeline();
         }
         for (target, paths) in picked_batches {
             self.apply_picked_paths(target, paths);
