@@ -158,6 +158,7 @@ cargo run -- clean-tmp
 - [x] **照片依時間順序插播至影片（可選）**：支援 `--include-photos` 與 `--photo-duration`，將 360° 照片轉為含靜音立體聲軌的影片片段並依時間穿插合併。
 - [x] **GitHub Actions 雙版本跨平台自動發佈**：每次發佈同步產出 4 個壓縮包（Windows / macOS 各別提供「純 CLI 版」與「GUI+CLI 版」）。
 - [x] **v0.4.0 進階整合總更新**：一次整合即時串流 MediaSDK／FFmpeg 日誌、除錯日誌（`--debug` / `--log_level` / `--log_file`）、畫質增強與配件補償（`-enable_colorplus` / `-enable_coolingshell` / `-camera_accessory_type`）、硬體加速手動切換（`-disable_cuda` / 軟編解碼 / `image_processing_accel`）、PNG 無損照片與影格序列匯出、11 項進階調色參數（含 GUI 滑桿與歸零）、HDR→SDR `zscale`/`tonemap` 偵測與自動回退，以及 GUI 時間軸排序／剔除／單張照片停留秒數微調。
+- [x] **自動化拼接＋時間軸合併與設定未存檔提醒**：新增「拼接完成後自動依序合成單一 360° MP4」選項（先跳轉時間軸合併自動排序確認、0%～70% 為多檔轉檔、70%～100% 為合併與 360° 標籤補寫）；時間軸支援 `.jpg` / `.jpeg` / `.png` 360° 照片；離開設定頁時若尚未儲存會彈窗提醒。
 
 ### 規劃中版本與功能（需實機驗證）
 - [ ] **實機畫質與體驗驗證**

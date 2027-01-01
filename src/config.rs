@@ -98,7 +98,7 @@ impl ColorGradingParams {
 }
 
 /// 單一轉檔預設（Preset）。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct StitchPreset {
     pub name: String,
     pub output_format: OutputFormat,
@@ -261,7 +261,7 @@ impl Default for StitchPreset {
 }
 
 /// 全域應用程式設定。
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfig {
     pub sdk_exe_path: PathBuf,
     pub model_root_dir: PathBuf,

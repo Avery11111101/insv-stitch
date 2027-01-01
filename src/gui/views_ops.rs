@@ -195,6 +195,11 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
         ui.strong("步驟 2：確認執行方式");
         ui.checkbox(&mut app.stitch_dry_run, "模擬預覽模式（只檢查與預估，不實際寫出檔案）")
             .on_hover_text(tip::TIP_STITCH_DRY_RUN);
+        ui.checkbox(
+            &mut app.stitch_auto_merge,
+            "拼接轉檔完成後，自動依時間順序合成為單一 360° MP4（含 360° 球面標籤）",
+        )
+        .on_hover_text(tip::TIP_STITCH_AUTO_MERGE);
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             if ui
@@ -214,14 +219,24 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     Ok(format!("掃描完成，共找到 {count} 個素材"))
                 });
             }
-            let btn_label = if app.stitch_dry_run {
+            let btn_label = if app.stitch_auto_merge {
+                if app.stitch_dry_run {
+                    "➡️ 下一步：確認合併預覽"
+                } else {
+                    "➡️ 下一步：確認時間軸合併"
+                }
+            } else if app.stitch_dry_run {
                 "🚀 開始模擬預覽"
             } else {
                 "🚀 開始批次轉檔"
             };
             if ui
                 .add_enabled(!busy, egui::Button::new(btn_label))
-                .on_hover_text(tip::TIP_START_STITCH)
+                .on_hover_text(if app.stitch_auto_merge {
+                    tip::TIP_STITCH_AUTO_MERGE
+                } else {
+                    tip::TIP_START_STITCH
+                })
                 .clicked()
             {
                 let cfg = app.config.clone();
@@ -230,9 +245,8 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 let from = non_empty_opt(&app.filter_from);
                 let to = non_empty_opt(&app.filter_to);
                 let dry_run = app.stitch_dry_run;
-                app.spawn_task(
-                    if dry_run { "轉檔模擬預覽" } else { "批次拼接轉檔" },
-                    move |tx, pause| {
+                if app.stitch_auto_merge {
+                    app.spawn_task("載入自動化時間軸清單", move |tx, _pause| {
                         let files = collect_sources_for_gui(
                             input_str,
                             manual,
@@ -242,34 +256,54 @@ pub(crate) fn show_stitch_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                         if files.is_empty() {
                             return Ok("找不到符合條件的 .insv / .insp 素材。".to_string());
                         }
-                        let _ = tx.send(WorkerMessage::ScannedFiles(files.clone()));
-                        let tx_log = tx.clone();
-                        let tx_prog = tx.clone();
-                        let outcome = run_batch_with_control(
-                            &cfg,
-                            &cfg.default_preset,
-                            &files,
-                            dry_run,
-                            Some(pause.as_ref()),
-                            move |line| {
-                                let _ = tx_log.send(WorkerMessage::Log(line.to_string()));
-                            },
-                            move |p| {
-                                let _ = tx_prog.send(WorkerMessage::Progress(p));
-                            },
-                        )?;
-                        match outcome {
-                            BatchOutcome::Paused { completed, remaining } => Ok(format!(
-                                "已暫停轉檔：已完成 {completed} 筆（已保留），剩餘 {remaining} 筆待續傳"
-                            )),
-                            BatchOutcome::Completed => Ok(if dry_run {
-                                format!("已完成 {} 筆素材的模擬預覽", files.len())
-                            } else {
-                                format!("已完成 {} 筆素材的批次轉檔", files.len())
-                            }),
-                        }
-                    },
-                );
+                        let count = files.len();
+                        let _ = tx.send(WorkerMessage::AutoMergeReady(files, dry_run));
+                        Ok(format!(
+                            "已載入 {count} 個素材並自動依拍攝時間排序，請於「時間軸合併」頁籤確認後按確定開始執行。"
+                        ))
+                    });
+                } else {
+                    app.spawn_task(
+                        if dry_run { "轉檔模擬預覽" } else { "批次拼接轉檔" },
+                        move |tx, pause| {
+                            let files = collect_sources_for_gui(
+                                input_str,
+                                manual,
+                                from.as_deref(),
+                                to.as_deref(),
+                            )?;
+                            if files.is_empty() {
+                                return Ok("找不到符合條件的 .insv / .insp 素材。".to_string());
+                            }
+                            let _ = tx.send(WorkerMessage::ScannedFiles(files.clone()));
+                            let tx_log = tx.clone();
+                            let tx_prog = tx.clone();
+                            let outcome = run_batch_with_control(
+                                &cfg,
+                                &cfg.default_preset,
+                                &files,
+                                dry_run,
+                                Some(pause.as_ref()),
+                                move |line| {
+                                    let _ = tx_log.send(WorkerMessage::Log(line.to_string()));
+                                },
+                                move |p| {
+                                    let _ = tx_prog.send(WorkerMessage::Progress(p));
+                                },
+                            )?;
+                            match outcome {
+                                BatchOutcome::Paused { completed, remaining } => Ok(format!(
+                                    "已暫停轉檔：已完成 {completed} 筆（已保留），剩餘 {remaining} 筆待續傳"
+                                )),
+                                BatchOutcome::Completed => Ok(if dry_run {
+                                    format!("已完成 {} 筆素材的模擬預覽", files.len())
+                                } else {
+                                    format!("已完成 {} 筆素材的批次轉檔", files.len())
+                                }),
+                            }
+                        },
+                    );
+                }
             }
         });
     });
@@ -301,6 +335,53 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     let field_w = (ui.available_width() - 270.0).max(160.0);
     let mut pick_req: Option<(PickerTarget, PickerKind)> = None;
     let busy = app.busy;
+    let is_auto_confirm = app.pending_auto_merge_sources.is_some();
+
+    if let Some(sources_preview) = app.pending_auto_merge_sources.clone() {
+        let dry_run = app.pending_auto_merge_dry_run;
+        let mut confirm_start = false;
+        let mut cancel_auto = false;
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.colored_label(
+                egui::Color32::from_rgb(120, 220, 140),
+                format!(
+                    "🔗 自動化流程確認：共 {} 筆素材已自動依拍攝時間排序",
+                    sources_preview.len()
+                ),
+            );
+            ui.small("總進度 0%～70% 為多檔拼接轉檔完成，70%～100% 為時間軸合併與 360° 球面標籤補寫。請確認下方設定與順序後按確定開始執行。");
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let confirm_label = if dry_run {
+                    "✅ 確定並開始模擬預覽"
+                } else {
+                    "✅ 確定並開始拼接與合併"
+                };
+                if ui
+                    .add_enabled(!busy, egui::Button::new(confirm_label))
+                    .clicked()
+                {
+                    confirm_start = true;
+                }
+                if ui
+                    .add_enabled(!busy, egui::Button::new("取消自動化流程"))
+                    .clicked()
+                {
+                    cancel_auto = true;
+                }
+            });
+        });
+        ui.add_space(8.0);
+        if confirm_start {
+            app.pending_auto_merge_sources = None;
+            super::workflow::spawn_auto_stitch_and_merge(app, sources_preview, dry_run);
+        } else if cancel_auto {
+            app.pending_auto_merge_sources = None;
+            app.active_tab = super::ActiveTab::Stitch;
+            app.logs.push("ℹ️ 已取消自動化合併流程並返回「拼接轉檔」。".to_string());
+            return;
+        }
+    }
 
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.strong("步驟 1：選擇合併資料夾與輸出位置");
@@ -363,11 +444,17 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     ui.add_space(8.0);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.strong("步驟 2：合併選項");
-        ui.checkbox(
-            &mut app.merge_include_photos,
-            "將目錄內 360° 照片（.jpg）依拍攝時間插播至影片",
-        )
-        .on_hover_text(tip::TIP_MERGE_INCLUDE_PHOTOS);
+        if ui
+            .checkbox(
+                &mut app.merge_include_photos,
+                "將目錄內 360° 照片（.jpg / .jpeg / .png）依拍攝時間插播至影片",
+            )
+            .on_hover_text(tip::TIP_MERGE_INCLUDE_PHOTOS)
+            .changed()
+            && is_auto_confirm
+        {
+            app.refresh_auto_merge_timeline();
+        }
         if app.merge_include_photos {
             ui.horizontal(|ui| {
                 ui.label("每張照片停留秒數：")
@@ -397,59 +484,61 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
         )
         .on_hover_text(tip::TIP_MERGE_DRY_RUN);
 
-        ui.add_space(6.0);
-        let btn_label = if app.merge_dry_run {
-            "🎞️ 開始模擬預覽合併計畫"
-        } else {
-            "🎞️ 開始時間軸合併"
-        };
-        if ui
-            .add_enabled(!busy, egui::Button::new(btn_label))
-            .on_hover_text(tip::TIP_MERGE_START)
-            .clicked()
-        {
-            let cfg = app.config.clone();
-            let custom_items = if app.merge_timeline_entries.is_empty() {
-                None
+        if !is_auto_confirm {
+            ui.add_space(6.0);
+            let btn_label = if app.merge_dry_run {
+                "🎞️ 開始模擬預覽合併計畫"
             } else {
-                Some(app.merge_timeline_entries.clone())
+                "🎞️ 開始時間軸合併"
             };
-            let options = MergeOptions {
-                input_dir: PathBuf::from(app.merge_input_dir.trim()),
-                output_path: PathBuf::from(app.merge_output_path.trim()),
-                include_photos: app.merge_include_photos,
-                photo_duration_secs: app.merge_photo_duration,
-                force_sdr: app.merge_force_sdr,
-                prefer_gpu: app.merge_prefer_gpu,
-                dry_run: app.merge_dry_run,
-                custom_items,
-            };
-            app.spawn_task("時間軸合併", move |tx, pause| {
-                let tx_log = tx.clone();
-                let tx_prog = tx.clone();
-                match run_timeline_merge_with_control(
-                    &cfg,
-                    &options,
-                    Some(pause.as_ref()),
-                    move |line| {
-                        let _ = tx_log.send(WorkerMessage::Log(line.to_string()));
-                    },
-                    move |p| {
-                        let _ = tx_prog.send(WorkerMessage::Progress(p));
-                    },
-                )? {
-                    MergeOutcome::Paused { completed, remaining } => Ok(format!(
-                        "時間軸合併已暫停：已完成分段 {completed} 段，剩餘 {remaining} 個項目尚未處理"
-                    )),
-                    MergeOutcome::Completed(report) => Ok(format!(
-                        "時間軸合併結束：{} 支影片、{} 張照片、轉碼 {} 段｜{}",
-                        report.video_count,
-                        report.photo_count,
-                        report.transcoded_count,
-                        report.encoder_used.label()
-                    )),
-                }
-            });
+            if ui
+                .add_enabled(!busy, egui::Button::new(btn_label))
+                .on_hover_text(tip::TIP_MERGE_START)
+                .clicked()
+            {
+                let cfg = app.config.clone();
+                let custom_items = if app.merge_timeline_entries.is_empty() {
+                    None
+                } else {
+                    Some(app.merge_timeline_entries.clone())
+                };
+                let options = MergeOptions {
+                    input_dir: PathBuf::from(app.merge_input_dir.trim()),
+                    output_path: PathBuf::from(app.merge_output_path.trim()),
+                    include_photos: app.merge_include_photos,
+                    photo_duration_secs: app.merge_photo_duration,
+                    force_sdr: app.merge_force_sdr,
+                    prefer_gpu: app.merge_prefer_gpu,
+                    dry_run: app.merge_dry_run,
+                    custom_items,
+                };
+                app.spawn_task("時間軸合併", move |tx, pause| {
+                    let tx_log = tx.clone();
+                    let tx_prog = tx.clone();
+                    match run_timeline_merge_with_control(
+                        &cfg,
+                        &options,
+                        Some(pause.as_ref()),
+                        move |line| {
+                            let _ = tx_log.send(WorkerMessage::Log(line.to_string()));
+                        },
+                        move |p| {
+                            let _ = tx_prog.send(WorkerMessage::Progress(p));
+                        },
+                    )? {
+                        MergeOutcome::Paused { completed, remaining } => Ok(format!(
+                            "時間軸合併已暫停：已完成分段 {completed} 段，剩餘 {remaining} 個項目尚未處理"
+                        )),
+                        MergeOutcome::Completed(report) => Ok(format!(
+                            "時間軸合併結束：{} 支影片、{} 張照片、轉碼 {} 段｜{}",
+                            report.video_count,
+                            report.photo_count,
+                            report.transcoded_count,
+                            report.encoder_used.label()
+                        )),
+                    }
+                });
+            }
         }
     });
 
@@ -778,31 +867,15 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
     super::views_advanced::show_advanced_settings_sections(app, ui);
 
     ui.add_space(10.0);
+    let dirty = app.is_settings_dirty();
     ui.horizontal(|ui| {
         if ui
             .button("💾 儲存設定")
             .on_hover_text(tip::TIP_SAVE_CONFIG)
             .clicked()
         {
-            app.config.default_preset.output_size = non_empty_opt(&app.output_size_text);
-            if let Ok(bps) = app.bitrate_text.trim().parse::<u64>() {
-                app.config.default_preset.bitrate_bps = bps;
-            }
-            app.config.spatial_media_path =
-                non_empty_opt(&app.spatial_media_text).map(PathBuf::from);
-            app.config.default_preset.log_file =
-                non_empty_opt(&app.log_file_text).map(PathBuf::from);
-            app.config.default_preset.camera_accessory_type =
-                non_empty_opt(&app.accessory_type_text).and_then(|s| s.parse::<i32>().ok());
-            app.config.default_preset.image_sequence_dir =
-                non_empty_opt(&app.image_seq_dir_text).map(PathBuf::from);
-            app.config.default_preset.export_frame_index =
-                non_empty_opt(&app.export_frame_idx_text);
-            match app.config.save(&app.config_path) {
-                Ok(()) => app
-                    .logs
-                    .push(format!("✅ 已儲存設定至 {}", app.config_path.display())),
-                Err(err) => app.logs.push(format!("❌ 儲存設定失敗：{err}")),
+            if let Err(err) = app.save_settings_from_ui() {
+                app.logs.push(format!("❌ 儲存設定失敗：{err}"));
             }
         }
         if ui
@@ -820,6 +893,12 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             app.export_frame_idx_text.clear();
             app.logs
                 .push("ℹ️ 已還原為預設設定（尚未寫入檔案）。".to_string());
+        }
+        if dirty {
+            ui.colored_label(
+                egui::Color32::from_rgb(240, 190, 90),
+                "⚠️ 尚有未儲存的變更",
+            );
         }
     });
 }

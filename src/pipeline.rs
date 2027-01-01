@@ -411,7 +411,31 @@ fn process_single_file<FLog: FnMut(&str)>(
     Ok(spherical)
 }
 
-fn build_final_output_path(output_dir: &Path, source: &Path, target_format: &OutputFormat) -> PathBuf {
+/// 將子階段的進度（0.0～1.0）線性映射到總進度區間 `[start, end]`。
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn remap_progress(
+    p: ProgressUpdate,
+    start: f32,
+    end: f32,
+    stage_prefix: &str,
+) -> ProgressUpdate {
+    let clamped = p.fraction.clamp(0.0, 1.0);
+    let mapped = start + (end - start) * clamped;
+    let stage = if p.stage.is_empty() {
+        stage_prefix.to_string()
+    } else {
+        format!("{stage_prefix}｜{}", p.stage)
+    };
+    ProgressUpdate {
+        stage,
+        current_item: p.current_item,
+        completed: p.completed,
+        total: p.total,
+        fraction: mapped.clamp(0.0, 1.0),
+    }
+}
+
+pub fn build_final_output_path(output_dir: &Path, source: &Path, target_format: &OutputFormat) -> PathBuf {
     let stem = source
         .file_stem()
         .and_then(|s| s.to_str())

@@ -7,7 +7,7 @@
 //! - 可選將已轉檔的 360° 照片（`.jpg`）依拍攝時間插播至時間軸並自訂停留秒數。
 //! - 合併後驗證並透過 `google/spatial-media` 補寫 YouTube 360° 球面標籤。
 
-use crate::config::AppConfig;
+use crate::config::{target_format_for_source_with_preset, AppConfig, OutputFormat, StitchPreset};
 use crate::encoding::decode_output;
 use crate::merge_encoder::{
     detect_tonemap_support, detect_video_encoder_with_probe, encoder_tuning_args,
@@ -17,7 +17,7 @@ use crate::process_util::command_no_window;
 use crate::merge_encoder::select_best_encoder;
 pub use crate::merge_encoder::EncoderKind;
 use crate::metadata::inject_video_spatial_media;
-use crate::pipeline::ProgressUpdate;
+use crate::pipeline::{build_final_output_path, ProgressUpdate};
 use crate::probe::{probe_source_media, resolve_tool_path, verify_output_media, SourceMediaInfo};
 use crate::scanner::parse_filename_timestamp;
 use crate::staging::{commit_output_file, new_job_id, JobTempDir};
@@ -113,7 +113,49 @@ pub struct MergeReport {
     pub has_spherical_metadata: Option<bool>,
 }
 
-/// 掃描指定目錄內已轉檔的 `.mp4`（及選用 `.jpg` / `.jpeg`），依拍攝時間排序。
+/// 依據待拼接的來源清單，預先產生將輸出於 `output_dir` 的時間軸項目，並依拍攝時間自動排序。
+///
+/// 支援將 `.insv` 對應為 `.mp4`，`.insp` 依預設 `image_type` 對應為 `.jpg` 或 `.png`；
+/// 同時也可直接接受已轉檔的 `.mp4` / `.jpg` / `.jpeg` / `.png`。
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub fn build_planned_timeline_entries(
+    sources: &[PathBuf],
+    output_dir: &Path,
+    preset: &StitchPreset,
+    include_photos: bool,
+) -> Vec<CustomTimelineEntry> {
+    let mut entries = Vec::new();
+    for src in sources {
+        let fmt = target_format_for_source_with_preset(src, preset);
+        let kind = match fmt {
+            OutputFormat::Mp4 => TimelineItemKind::Video,
+            OutputFormat::Jpg | OutputFormat::Png => {
+                if !include_photos {
+                    continue;
+                }
+                TimelineItemKind::Photo
+            }
+        };
+        let planned_path = build_final_output_path(output_dir, src, &fmt);
+        let timestamp = parse_filename_timestamp(src)
+            .or_else(|| parse_filename_timestamp(&planned_path));
+        entries.push(CustomTimelineEntry {
+            path: planned_path,
+            kind,
+            timestamp,
+            photo_duration_secs: None,
+            excluded: false,
+        });
+    }
+    entries.sort_by(|a, b| {
+        let ka = a.timestamp.as_deref().unwrap_or("");
+        let kb = b.timestamp.as_deref().unwrap_or("");
+        ka.cmp(kb).then_with(|| a.path.file_name().cmp(&b.path.file_name()))
+    });
+    entries
+}
+
+/// 掃描指定目錄內已轉檔的 `.mp4`（及選用 `.jpg` / `.jpeg` / `.png`），依拍攝時間排序。
 pub fn collect_timeline_items(dir: &Path, include_photos: bool) -> Result<Vec<TimelineItem>, String> {
     if !dir.exists() {
         return Err(format!("合併來源目錄不存在：{}", dir.display()));
@@ -456,7 +498,7 @@ where
     if items.is_empty() {
         return Err(format!(
             "沒有可合併的 .mp4{} 素材：{}",
-            if options.include_photos { " / .jpg" } else { "" },
+            if options.include_photos { " / .jpg / .jpeg / .png" } else { "" },
             options.input_dir.display()
         ));
     }
@@ -1012,5 +1054,84 @@ mod tests {
         assert_eq!(applied.len(), 2);
         assert_eq!(applied[0].path, PathBuf::from("second.mp4"));
         assert_eq!(applied[1].photo_duration_override, Some(8.5));
+    }
+
+    #[test]
+    fn collects_mp4_jpg_jpeg_and_png_photos_sorted_by_timestamp() {
+        let dir = std::env::temp_dir().join("insv_stitch_test_collect_photos");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let names = [
+            "VID_20270101_140000_00_003.mp4",
+            "IMG_20270101_120000_00_001.JPG",
+            "IMG_20270101_130000_00_002.jpeg",
+            "IMG_20270101_150000_00_004.PNG",
+            "note.txt",
+        ];
+        for n in names {
+            fs::write(dir.join(n), b"test").unwrap();
+        }
+        let items = collect_timeline_items(&dir, true).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0].kind, TimelineItemKind::Photo);
+        assert!(items[0].path.to_string_lossy().ends_with("001.JPG"));
+        assert_eq!(items[1].kind, TimelineItemKind::Photo);
+        assert!(items[1].path.to_string_lossy().ends_with("002.jpeg"));
+        assert_eq!(items[2].kind, TimelineItemKind::Video);
+        assert!(items[2].path.to_string_lossy().ends_with("003.mp4"));
+        assert_eq!(items[3].kind, TimelineItemKind::Photo);
+        assert!(items[3].path.to_string_lossy().ends_with("004.PNG"));
+    }
+
+    #[test]
+    fn builds_planned_timeline_entries_and_remaps_progress() {
+        let mut preset = StitchPreset::default();
+        preset.image_type = "png".to_string();
+        let sources = vec![
+            PathBuf::from("VID_20270101_150000_00_002.insv"),
+            PathBuf::from("IMG_20270101_130000_00_001.insp"),
+        ];
+        let out_dir = Path::new("output");
+
+        let with_photos = build_planned_timeline_entries(&sources, out_dir, &preset, true);
+        assert_eq!(with_photos.len(), 2);
+        assert_eq!(with_photos[0].kind, TimelineItemKind::Photo);
+        assert!(with_photos[0].path.to_string_lossy().ends_with(".png"));
+        assert_eq!(with_photos[1].kind, TimelineItemKind::Video);
+        assert!(with_photos[1].path.to_string_lossy().ends_with(".mp4"));
+
+        let no_photos = build_planned_timeline_entries(&sources, out_dir, &preset, false);
+        assert_eq!(no_photos.len(), 1);
+        assert_eq!(no_photos[0].kind, TimelineItemKind::Video);
+
+        let p1 = crate::pipeline::remap_progress(
+            ProgressUpdate {
+                stage: "完成".to_string(),
+                current_item: "a.insv".to_string(),
+                completed: 2,
+                total: 2,
+                fraction: 1.0,
+            },
+            0.0,
+            0.70,
+            "階段 1/2 拼接轉檔",
+        );
+        assert!((p1.fraction - 0.70).abs() < 1e-5);
+
+        let p2 = crate::pipeline::remap_progress(
+            ProgressUpdate {
+                stage: "拼接中".to_string(),
+                current_item: "merged.mp4".to_string(),
+                completed: 1,
+                total: 2,
+                fraction: 0.5,
+            },
+            0.70,
+            1.00,
+            "階段 2/2 時間軸合併",
+        );
+        assert!((p2.fraction - 0.85).abs() < 1e-5);
     }
 }

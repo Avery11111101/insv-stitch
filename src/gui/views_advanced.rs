@@ -222,7 +222,11 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 }
             }
             if !app.merge_timeline_entries.is_empty() && ui.button("↩ 恢復自動排序").clicked() {
-                app.merge_timeline_entries.clear();
+                if app.pending_auto_merge_sources.is_some() {
+                    app.refresh_auto_merge_timeline();
+                } else {
+                    app.merge_timeline_entries.clear();
+                }
             }
         });
 

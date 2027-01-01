@@ -13,9 +13,10 @@ mod tooltips;
 mod updater;
 mod views_advanced;
 mod views_ops;
+mod workflow;
 
 use crate::config::AppConfig;
-use crate::merge::CustomTimelineEntry;
+use crate::merge::{build_planned_timeline_entries, CustomTimelineEntry};
 use crate::pipeline::ProgressUpdate;
 use datetime_picker::{DateTimePickerState, DateTimeTarget};
 use dialog::{pick_paths, PickerKind, PickerTarget};
@@ -42,8 +43,22 @@ pub(crate) enum WorkerMessage {
     Progress(ProgressUpdate),
     DoctorLines(Vec<String>),
     ScannedFiles(Vec<PathBuf>),
+    AutoMergeReady(Vec<PathBuf>, bool),
     PathsPicked(PickerTarget, Vec<PathBuf>),
     Finished(Result<String, String>),
+}
+
+/// 已儲存的設定快照，用於偵測「路徑與畫質設定」頁籤是否有未儲存變更。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SettingsSnapshot {
+    config: AppConfig,
+    output_size_text: String,
+    bitrate_text: String,
+    spatial_media_text: String,
+    log_file_text: String,
+    accessory_type_text: String,
+    image_seq_dir_text: String,
+    export_frame_idx_text: String,
 }
 
 pub struct InsvStitchApp {
@@ -60,6 +75,9 @@ pub struct InsvStitchApp {
     pub(crate) filter_from: String,
     pub(crate) filter_to: String,
     pub(crate) stitch_dry_run: bool,
+    pub(crate) stitch_auto_merge: bool,
+    pub(crate) pending_auto_merge_sources: Option<Vec<PathBuf>>,
+    pub(crate) pending_auto_merge_dry_run: bool,
     pub(crate) scanned_files: Vec<PathBuf>,
     pub(crate) dt_picker: DateTimePickerState,
 
@@ -81,6 +99,8 @@ pub struct InsvStitchApp {
     pub(crate) accessory_type_text: String,
     pub(crate) image_seq_dir_text: String,
     pub(crate) export_frame_idx_text: String,
+    pub(crate) saved_settings_snapshot: SettingsSnapshot,
+    pub(crate) pending_tab_switch: Option<ActiveTab>,
 
     // 即時進度、系統資源監控、更新檢查與背景任務
     pub(crate) progress: Option<ProgressUpdate>,
@@ -139,6 +159,17 @@ impl InsvStitchApp {
             .clone()
             .unwrap_or_default();
 
+        let saved_settings_snapshot = SettingsSnapshot {
+            config: config.clone(),
+            output_size_text: output_size_text.clone(),
+            bitrate_text: bitrate_text.clone(),
+            spatial_media_text: spatial_media_text.clone(),
+            log_file_text: log_file_text.clone(),
+            accessory_type_text: accessory_type_text.clone(),
+            image_seq_dir_text: image_seq_dir_text.clone(),
+            export_frame_idx_text: export_frame_idx_text.clone(),
+        };
+
         Self {
             active_tab: ActiveTab::Stitch,
             config_path,
@@ -149,6 +180,9 @@ impl InsvStitchApp {
             filter_from: String::new(),
             filter_to: String::new(),
             stitch_dry_run: true,
+            stitch_auto_merge: false,
+            pending_auto_merge_sources: None,
+            pending_auto_merge_dry_run: false,
             scanned_files: Vec::new(),
             dt_picker: DateTimePickerState::default(),
             merge_input_dir,
@@ -166,6 +200,8 @@ impl InsvStitchApp {
             accessory_type_text,
             image_seq_dir_text,
             export_frame_idx_text,
+            saved_settings_snapshot,
+            pending_tab_switch: None,
             progress: None,
             task_started_at: None,
             last_task_summary: None,
@@ -315,6 +351,35 @@ impl InsvStitchApp {
                     WorkerMessage::Progress(p) => self.progress = Some(p),
                     WorkerMessage::DoctorLines(lines) => self.doctor_lines = lines,
                     WorkerMessage::ScannedFiles(files) => self.scanned_files = files,
+                    WorkerMessage::AutoMergeReady(files, dry_run) => {
+                        self.scanned_files = files.clone();
+                        let has_photo = files.iter().any(|p| {
+                            matches!(
+                                p.extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(|e| e.to_ascii_lowercase())
+                                    .as_deref(),
+                                Some("insp" | "jpg" | "jpeg" | "png")
+                            )
+                        });
+                        if has_photo {
+                            self.merge_include_photos = true;
+                        }
+                        self.merge_input_dir =
+                            self.config.output_dir.to_string_lossy().into_owned();
+                        if self.merge_output_path.trim().is_empty() {
+                            self.merge_output_path = self
+                                .config
+                                .output_dir
+                                .join("merged_360.mp4")
+                                .to_string_lossy()
+                                .into_owned();
+                        }
+                        self.pending_auto_merge_sources = Some(files);
+                        self.pending_auto_merge_dry_run = dry_run;
+                        self.refresh_auto_merge_timeline();
+                        self.active_tab = ActiveTab::Merge;
+                    }
                     WorkerMessage::PathsPicked(target, paths) => picked_batches.push((target, paths)),
                     WorkerMessage::Finished(res) => {
                         match res {
@@ -342,6 +407,127 @@ impl InsvStitchApp {
             self.rx = None;
             self.task_started_at = None;
             self.progress = None;
+        }
+    }
+
+    pub(crate) fn refresh_auto_merge_timeline(&mut self) {
+        if let Some(ref sources) = self.pending_auto_merge_sources {
+            self.merge_timeline_entries = build_planned_timeline_entries(
+                sources,
+                &self.config.output_dir,
+                &self.config.default_preset,
+                self.merge_include_photos,
+            );
+        }
+    }
+
+    pub(crate) fn capture_settings_snapshot(&self) -> SettingsSnapshot {
+        SettingsSnapshot {
+            config: self.config.clone(),
+            output_size_text: self.output_size_text.clone(),
+            bitrate_text: self.bitrate_text.clone(),
+            spatial_media_text: self.spatial_media_text.clone(),
+            log_file_text: self.log_file_text.clone(),
+            accessory_type_text: self.accessory_type_text.clone(),
+            image_seq_dir_text: self.image_seq_dir_text.clone(),
+            export_frame_idx_text: self.export_frame_idx_text.clone(),
+        }
+    }
+
+    pub(crate) fn is_settings_dirty(&self) -> bool {
+        self.capture_settings_snapshot() != self.saved_settings_snapshot
+    }
+
+    pub(crate) fn save_settings_from_ui(&mut self) -> Result<(), String> {
+        let trim_opt = |s: &str| {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t.to_string())
+            }
+        };
+        self.config.default_preset.output_size = trim_opt(&self.output_size_text);
+        if let Ok(bps) = self.bitrate_text.trim().parse::<u64>() {
+            self.config.default_preset.bitrate_bps = bps;
+        }
+        self.config.spatial_media_path = trim_opt(&self.spatial_media_text).map(PathBuf::from);
+        self.config.default_preset.log_file = trim_opt(&self.log_file_text).map(PathBuf::from);
+        self.config.default_preset.camera_accessory_type =
+            trim_opt(&self.accessory_type_text).and_then(|s| s.parse::<i32>().ok());
+        self.config.default_preset.image_sequence_dir =
+            trim_opt(&self.image_seq_dir_text).map(PathBuf::from);
+        self.config.default_preset.export_frame_index = trim_opt(&self.export_frame_idx_text);
+        self.config.save(&self.config_path)?;
+        self.saved_settings_snapshot = self.capture_settings_snapshot();
+        self.logs
+            .push(format!("✅ 已儲存設定至 {}", self.config_path.display()));
+        Ok(())
+    }
+
+    pub(crate) fn revert_settings_to_saved(&mut self) {
+        let snap = self.saved_settings_snapshot.clone();
+        self.config = snap.config;
+        self.output_size_text = snap.output_size_text;
+        self.bitrate_text = snap.bitrate_text;
+        self.spatial_media_text = snap.spatial_media_text;
+        self.log_file_text = snap.log_file_text;
+        self.accessory_type_text = snap.accessory_type_text;
+        self.image_seq_dir_text = snap.image_seq_dir_text;
+        self.export_frame_idx_text = snap.export_frame_idx_text;
+    }
+
+    pub(crate) fn request_tab_switch(&mut self, target: ActiveTab) {
+        if target == self.active_tab {
+            return;
+        }
+        if self.active_tab == ActiveTab::Settings && self.is_settings_dirty() {
+            self.pending_tab_switch = Some(target);
+            return;
+        }
+        self.active_tab = target;
+    }
+
+    fn show_unsaved_settings_modal(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.pending_tab_switch else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("⚠️ 尚有未儲存的設定")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label("您已編輯設定檔但還沒存檔喔！");
+                ui.small("離開「路徑與畫質設定」前，請問是否要先儲存變更至 config.json？");
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui.button("💾 儲存並離開").clicked() {
+                        match self.save_settings_from_ui() {
+                            Ok(()) => {
+                                self.active_tab = target;
+                                self.pending_tab_switch = None;
+                            }
+                            Err(err) => {
+                                self.logs.push(format!("❌ 儲存設定失敗：{err}"));
+                                self.pending_tab_switch = None;
+                            }
+                        }
+                    }
+                    if ui.button("捨棄變更並離開").clicked() {
+                        self.revert_settings_to_saved();
+                        self.logs.push("ℹ️ 已捨棄未儲存的設定變更。".to_string());
+                        self.active_tab = target;
+                        self.pending_tab_switch = None;
+                    }
+                    if ui.button("留在設定頁").clicked() {
+                        self.pending_tab_switch = None;
+                    }
+                });
+            });
+        if !open {
+            self.pending_tab_switch = None;
         }
     }
 
@@ -502,6 +688,8 @@ impl eframe::App for InsvStitchApp {
             }
         }
 
+        self.show_unsaved_settings_modal(ctx);
+
         egui::TopBottomPanel::top("top_nav").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
@@ -510,10 +698,21 @@ impl eframe::App for InsvStitchApp {
                     env!("CARGO_PKG_VERSION")
                 ));
                 ui.separator();
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Stitch, "🎬 拼接轉檔");
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Merge, "🎞️ 時間軸合併");
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Doctor, "🩺 環境檢查");
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "⚙️ 路徑與畫質設定");
+                let settings_label = if self.is_settings_dirty() {
+                    "⚙️ 路徑與畫質設定 *"
+                } else {
+                    "⚙️ 路徑與畫質設定"
+                };
+                for (tab, label) in [
+                    (ActiveTab::Stitch, "🎬 拼接轉檔"),
+                    (ActiveTab::Merge, "🎞️ 時間軸合併"),
+                    (ActiveTab::Doctor, "🩺 環境檢查"),
+                    (ActiveTab::Settings, settings_label),
+                ] {
+                    if ui.selectable_label(self.active_tab == tab, label).clicked() {
+                        self.request_tab_switch(tab);
+                    }
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.busy {
                         ui.spinner();

@@ -21,12 +21,14 @@ pub(crate) const TIP_START_STITCH: &str =
     "依「設定」頁的轉檔預設批次執行全景拼接，完成後自動搬回輸出目錄並補寫相機／360° 球面標籤。";
 
 // === 時間軸合併 ===
+pub(crate) const TIP_STITCH_AUTO_MERGE: &str =
+    "勾選後，點擊下一步會先切換到「時間軸合併」頁籤，自動載入依拍攝時間排序的清單供您確認與微調；按下確定後將一次執行「拼接轉檔（0%～70%）→ 自動合併單一 360° MP4 並補寫 360° 標籤（70%～100%）」。";
 pub(crate) const TIP_MERGE_INPUT_DIR: &str =
-    "要合併的已拼接 360° 影片（.mp4）與選填照片（.jpg）所在資料夾；程式會依拍攝時間自動排序。";
+    "要合併的已拼接 360° 影片（.mp4）與選填照片（.jpg / .jpeg / .png）所在資料夾；程式會依拍攝時間自動排序。";
 pub(crate) const TIP_MERGE_OUTPUT_PATH: &str =
     "合併後的單一 YouTube 360° MP4 輸出檔案路徑（含檔名與 .mp4 副檔名）。";
 pub(crate) const TIP_MERGE_INCLUDE_PHOTOS: &str =
-    "將資料夾中的 360° 照片（.jpg）依拍攝時間轉成靜態影片片段（含靜音音軌），依序插播在影片之間。";
+    "將資料夾中的 360° 照片（.jpg / .jpeg / .png）依拍攝時間轉成靜態影片片段（含靜音音軌），依序插播在影片之間。";
 pub(crate) const TIP_MERGE_PHOTO_DURATION: &str =
     "每張插播的 360° 照片在合併影片中停留顯示的秒數（1～60 秒）。";
 pub(crate) const TIP_MERGE_FORCE_SDR: &str =
