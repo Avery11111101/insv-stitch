@@ -10,6 +10,7 @@ use crate::merge::{run_timeline_merge_with_control, MergeOptions, MergeOutcome};
 use crate::pipeline::{run_batch_with_control, BatchOutcome};
 use crate::scanner::{detect_sd_camera_dirs, filter_by_time_range, is_ascii_path, scan_directory};
 use crate::staging::clean_orphan_jobs;
+use crate::timeline::{format_utc_offset, TimezoneOption, COMMON_TIMEZONES};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -467,8 +468,32 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 .on_hover_text(tip::TIP_MERGE_FORCE_SDR);
             ui.checkbox(&mut app.merge_prefer_gpu, "GPU 加速")
                 .on_hover_text(tip::TIP_MERGE_PREFER_GPU);
+            ui.checkbox(&mut app.merge_export_timeline, "輸出 YT 時間軸")
+                .on_hover_text(tip::TIP_MERGE_EXPORT_TIMELINE);
             ui.checkbox(&mut app.merge_dry_run, "模擬預覽")
                 .on_hover_text(tip::TIP_MERGE_DRY_RUN);
+        });
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("時區").on_hover_text(tip::TIP_MERGE_TIMEZONE);
+            let selected_label = app.merge_timezone.display_label();
+            egui::ComboBox::from_id_salt("merge_timezone_combo")
+                .selected_text(selected_label)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(
+                        &mut app.merge_timezone,
+                        TimezoneOption::Auto,
+                        TimezoneOption::Auto.display_label(),
+                    );
+                    for &(offset_mins, city) in COMMON_TIMEZONES {
+                        let label = format!("{} {}", format_utc_offset(offset_mins), city);
+                        ui.selectable_value(
+                            &mut app.merge_timezone,
+                            TimezoneOption::FixedOffsetMinutes(offset_mins),
+                            label,
+                        );
+                    }
+                });
         });
 
         if !is_auto_confirm {
@@ -498,6 +523,8 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     prefer_gpu: app.merge_prefer_gpu,
                     dry_run: app.merge_dry_run,
                     custom_items,
+                    export_youtube_timeline: app.merge_export_timeline,
+                    timeline_timezone: app.merge_timezone,
                 };
                 app.spawn_task("時間軸合併", move |tx, pause| {
                     let tx_log = tx.clone();
@@ -517,6 +544,9 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                             "時間軸合併已暫停：已完成分段 {completed} 段，剩餘 {remaining} 個項目尚未處理"
                         )),
                         MergeOutcome::Completed(report) => {
+                            if let Some(ref tl) = report.youtube_timeline {
+                                let _ = tx.send(WorkerMessage::TimelineGenerated(tl.clone()));
+                            }
                             let missing_note = if report.skipped_missing.is_empty() {
                                 String::new()
                             } else {

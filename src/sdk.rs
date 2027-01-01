@@ -6,8 +6,10 @@
 use crate::config::{AppConfig, HdrMode, OutputFormat, StitchPreset};
 use crate::encoding::decode_output;
 use crate::process_util::command_no_window;
+use crate::progress_parser::{
+    parse_sdk_progress, parse_sdk_status_hint, read_stream_chunks, SdkProgress, StreamChunk,
+};
 use std::collections::BTreeSet;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::mpsc;
@@ -403,11 +405,27 @@ pub fn run_sdk_stitch(
 }
 
 /// 執行 `MediaSDKTest` 並逐行即時串流 stdout/stderr 輸出至回呼函式。
+#[allow(dead_code)]
 pub fn run_sdk_stitch_streaming<FLog: FnMut(&str)>(
     config: &AppConfig,
     args: &[String],
-    mut on_line: FLog,
+    on_line: FLog,
 ) -> Result<String, String> {
+    run_sdk_stitch_with_progress(config, args, on_line, |_, _| {})
+}
+
+/// 執行 `MediaSDKTest`，以 `\r`/`\n` 即時解析 SDK 進度百分比與階段狀態，
+/// 並將非進度洗版的一般日誌送至 `on_line`。
+pub fn run_sdk_stitch_with_progress<FLog, FProg>(
+    config: &AppConfig,
+    args: &[String],
+    mut on_line: FLog,
+    mut on_progress: FProg,
+) -> Result<String, String>
+where
+    FLog: FnMut(&str),
+    FProg: FnMut(Option<SdkProgress>, Option<String>),
+{
     if !config.sdk_exe_path.exists() {
         return Err(format!(
             "找不到 MediaSDK 執行檔：{}（請先自行向 Insta360 申請並解壓至純英文路徑）",
@@ -422,49 +440,68 @@ pub fn run_sdk_stitch_streaming<FLog: FnMut(&str)>(
         .spawn()
         .map_err(|e| format!("啟動 MediaSDK 執行檔失敗：{e}"))?;
 
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<StreamChunk>();
     let mut handles = Vec::new();
     if let Some(stdout) = child.stdout.take() {
         let tx_out = tx.clone();
         handles.push(thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut buf = Vec::new();
-            while let Ok(n) = reader.read_until(b'\n', &mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let line = decode_output(&buf).trim_end_matches(&['\r', '\n'][..]).to_string();
-                buf.clear();
-                if !line.is_empty() {
-                    let _ = tx_out.send(line);
-                }
-            }
+            read_stream_chunks(stdout, |chunk| {
+                let _ = tx_out.send(chunk);
+            });
         }));
     }
     if let Some(stderr) = child.stderr.take() {
         let tx_err = tx.clone();
         handles.push(thread::spawn(move || {
-            let mut reader = BufReader::new(stderr);
-            let mut buf = Vec::new();
-            while let Ok(n) = reader.read_until(b'\n', &mut buf) {
-                if n == 0 {
-                    break;
-                }
-                let line = decode_output(&buf).trim_end_matches(&['\r', '\n'][..]).to_string();
-                buf.clear();
-                if !line.is_empty() {
-                    let _ = tx_err.send(line);
-                }
-            }
+            read_stream_chunks(stderr, |chunk| {
+                let _ = tx_err.send(chunk);
+            });
         }));
     }
     drop(tx);
 
     let mut collected = String::new();
-    for line in rx {
-        on_line(&line);
-        collected.push_str(&line);
-        collected.push('\n');
+    let mut last_percent: Option<i32> = None;
+    for chunk in rx {
+        match chunk {
+            StreamChunk::Progress(text) => {
+                if let Some(prog) = parse_sdk_progress(&text) {
+                    let rounded = (prog.percent * 10.0).round() as i32;
+                    if last_percent != Some(rounded) {
+                        last_percent = Some(rounded);
+                        let detail = prog.format_detail();
+                        on_progress(Some(prog), Some(detail));
+                    }
+                    continue;
+                }
+                if let Some(hint) = parse_sdk_status_hint(&text) {
+                    on_progress(None, Some(hint));
+                }
+                on_line(&text);
+                collected.push_str(&text);
+                collected.push('\n');
+            }
+            StreamChunk::Line(line) => {
+                if let Some(prog) = parse_sdk_progress(&line) {
+                    let rounded = (prog.percent * 10.0).round() as i32;
+                    if last_percent != Some(rounded) {
+                        last_percent = Some(rounded);
+                        let detail = prog.format_detail();
+                        on_progress(Some(prog), Some(detail));
+                    }
+                    // `progress: XX; finished: 0` 等重複進度行不洗版日誌，保留至錯誤緩衝即可
+                    collected.push_str(&line);
+                    collected.push('\n');
+                    continue;
+                }
+                if let Some(hint) = parse_sdk_status_hint(&line) {
+                    on_progress(None, Some(hint));
+                }
+                on_line(&line);
+                collected.push_str(&line);
+                collected.push('\n');
+            }
+        }
     }
 
     for h in handles {

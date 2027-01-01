@@ -14,7 +14,7 @@ use crate::metadata::{
 };
 use crate::probe::{probe_source_media, verify_output_media};
 use crate::sdk::{
-    build_sdk_args, probe_sdk_capabilities, run_sdk_stitch_streaming, validate_sdk_command,
+    build_sdk_args, probe_sdk_capabilities, run_sdk_stitch_with_progress, validate_sdk_command,
     SdkCapabilities,
 };
 use crate::staging::{
@@ -43,7 +43,7 @@ pub enum BatchOutcome {
     Paused { completed: usize, remaining: usize },
 }
 
-/// 即時進度回報資訊（供 GUI 進度條與預估剩餘時間使用）。
+/// 即時進度回報資訊（供 GUI 總進度條、細項進度預覽與預估剩餘時間使用）。
 #[cfg_attr(not(feature = "gui"), allow(dead_code))]
 #[derive(Debug, Clone)]
 pub struct ProgressUpdate {
@@ -51,7 +51,12 @@ pub struct ProgressUpdate {
     pub current_item: String,
     pub completed: usize,
     pub total: usize,
+    /// 整體進度（0.0..=1.0），已納入當前檔案／分段的細項進度。
     pub fraction: f32,
+    /// 當前單檔（Insta360 SDK）或單段（FFmpeg）的細項進度（0.0..=1.0）。
+    pub sub_fraction: Option<f32>,
+    /// 由 SDK 或 FFmpeg 輸出即時解析出的細項狀態文字。
+    pub detail: String,
 }
 
 /// 執行批次轉檔任務（支援 `dry_run` 預覽命令列而不實際轉檔）。
@@ -109,6 +114,8 @@ where
         completed: 0,
         total,
         fraction: 0.0,
+        sub_fraction: None,
+        detail: String::new(),
     });
 
     let cleaned = clean_orphan_jobs(&config.temp_root_dir)?;
@@ -198,6 +205,8 @@ where
                     completed: done,
                     total,
                     fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
+                    sub_fraction: Some(1.0),
+                    detail: "已驗證輸出檔存在，略過重算".to_string(),
                 });
                 continue;
             }
@@ -218,6 +227,12 @@ where
             completed: idx,
             total,
             fraction: if total > 0 { idx as f32 / total as f32 } else { 0.0 },
+            sub_fraction: Some(0.0),
+            detail: if dry_run {
+                "分析媒體參數...".to_string()
+            } else {
+                "準備啟動 Insta360 SDK...".to_string()
+            },
         });
 
         let auto_size = if preset.output_size.is_none() {
@@ -292,11 +307,14 @@ where
                 completed: done,
                 total,
                 fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
+                sub_fraction: Some(1.0),
+                detail: "模擬預覽完成".to_string(),
             });
             continue;
         }
 
         let job_id = new_job_id(idx);
+        let stage_label = format!("拼接轉檔中 ({}/{total})", idx + 1);
         let result = process_single_file_with_fallback(
             config,
             preset,
@@ -307,6 +325,23 @@ where
             &final_output,
             &job_id,
             &mut on_log,
+            &mut |sub_frac, detail| {
+                let item_frac = sub_frac.unwrap_or(0.0).clamp(0.0, 1.0);
+                let overall = if total > 0 {
+                    ((idx as f32) + item_frac) / (total as f32)
+                } else {
+                    item_frac
+                };
+                on_progress(ProgressUpdate {
+                    stage: stage_label.clone(),
+                    current_item: file_name.clone(),
+                    completed: idx,
+                    total,
+                    fraction: overall.clamp(0.0, 1.0),
+                    sub_fraction: sub_frac,
+                    detail,
+                });
+            },
         );
         match result {
             Ok((actual_output, spherical)) => {
@@ -335,6 +370,8 @@ where
             completed: done,
             total,
             fraction: if total > 0 { done as f32 / total as f32 } else { 1.0 },
+            sub_fraction: Some(1.0),
+            detail: String::new(),
         });
     }
 
@@ -363,7 +400,7 @@ where
 /// 執行單檔拼接，並在特定可救援情況下自動容錯（例如照片 PNG 失敗時自動降級 JPG 重試，
 /// 或 MediaSDK 輸出副檔名不同時於暫存目錄自動回收）。
 #[allow(clippy::too_many_arguments)]
-fn process_single_file_with_fallback<FLog: FnMut(&str)>(
+fn process_single_file_with_fallback<FLog: FnMut(&str), FSub: FnMut(Option<f32>, String)>(
     config: &AppConfig,
     preset: &StitchPreset,
     target_format: &OutputFormat,
@@ -373,6 +410,7 @@ fn process_single_file_with_fallback<FLog: FnMut(&str)>(
     final_output: &Path,
     job_id: &str,
     on_log: &mut FLog,
+    on_sub_progress: &mut FSub,
 ) -> Result<(PathBuf, Option<bool>), String> {
     match process_single_file(
         config,
@@ -384,6 +422,7 @@ fn process_single_file_with_fallback<FLog: FnMut(&str)>(
         final_output,
         job_id,
         on_log,
+        on_sub_progress,
     ) {
         Ok(res) => Ok(res),
         Err(first_err) if *target_format == OutputFormat::Png => {
@@ -403,6 +442,7 @@ fn process_single_file_with_fallback<FLog: FnMut(&str)>(
                 &jpg_output,
                 &retry_job_id,
                 on_log,
+                on_sub_progress,
             )
             .map_err(|retry_err| format!("PNG 失敗（{first_err}）；降級 JPG 重試亦失敗（{retry_err}）"))
         }
@@ -411,7 +451,7 @@ fn process_single_file_with_fallback<FLog: FnMut(&str)>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn process_single_file<FLog: FnMut(&str)>(
+fn process_single_file<FLog: FnMut(&str), FSub: FnMut(Option<f32>, String)>(
     config: &AppConfig,
     preset: &StitchPreset,
     target_format: &OutputFormat,
@@ -421,6 +461,7 @@ fn process_single_file<FLog: FnMut(&str)>(
     final_output: &Path,
     job_id: &str,
     on_log: &mut FLog,
+    on_sub_progress: &mut FSub,
 ) -> Result<(PathBuf, Option<bool>), String> {
     let job_dir = JobTempDir::create(&config.temp_root_dir, job_id)?;
     let (staged_input, input_mode) = prepare_input_path(source, job_dir.path())?;
@@ -446,9 +487,31 @@ fn process_single_file<FLog: FnMut(&str)>(
     } else {
         raw_args
     };
-    run_sdk_stitch_streaming(config, &effective_args, |line| {
-        on_log(&format!("   [SDK] {line}"));
-    })?;
+
+    if matches!(*target_format, OutputFormat::Jpg | OutputFormat::Png) {
+        on_sub_progress(None, "Insta360 SDK 同步拼接 360° 照片中...".to_string());
+    } else {
+        on_sub_progress(Some(0.0), "Insta360 SDK 初始化中...".to_string());
+    }
+
+    let mut latest_sdk_frac: Option<f32> = None;
+    run_sdk_stitch_with_progress(
+        config,
+        &effective_args,
+        |line| {
+            on_log(&format!("   [SDK] {line}"));
+        },
+        |prog, detail_opt| {
+            if let Some(p) = prog {
+                let f = p.fraction();
+                latest_sdk_frac = Some(f);
+                // 保留最後 5% 給中繼資料與驗證階段，避免進度條卡在 100% 卻還在補寫標籤
+                on_sub_progress(Some(f * 0.95), detail_opt.unwrap_or_else(|| p.format_detail()));
+            } else if let Some(detail) = detail_opt {
+                on_sub_progress(latest_sdk_frac.map(|f| f * 0.95), detail);
+            }
+        },
+    )?;
 
     // 若預期檔名不存在，檢查暫存目錄是否有 SDK 寫出的其他非空輸出檔（如副檔名差異）
     let (staged_output, actual_final_output, actual_format) = if is_non_empty_file(&expected_staged)
@@ -485,6 +548,7 @@ fn process_single_file<FLog: FnMut(&str)>(
     };
 
     if preset.preserve_camera_metadata {
+        on_sub_progress(Some(0.96), "同步相機中繼資料與 EXIF...".to_string());
         match actual_format {
             OutputFormat::Jpg | OutputFormat::Png => {
                 let pano_size = resolved_output_size
@@ -506,6 +570,7 @@ fn process_single_file<FLog: FnMut(&str)>(
 
     let mut spherical = None;
     if actual_format == OutputFormat::Mp4 {
+        on_sub_progress(Some(0.98), "驗證輸出與 360° 球面標籤...".to_string());
         match verify_output_media(&config.ffprobe_path, &staged_output) {
             Ok(report) => {
                 on_log(&format!("   驗證：{}", report.raw_summary));
@@ -647,6 +712,8 @@ pub fn remap_progress(
         completed: p.completed,
         total: p.total,
         fraction: mapped.clamp(0.0, 1.0),
+        sub_fraction: p.sub_fraction,
+        detail: p.detail,
     }
 }
 

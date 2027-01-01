@@ -9,6 +9,7 @@ use crate::config::AppConfig;
 use crate::encoding::decode_output;
 use crate::probe::resolve_tool_path;
 use crate::process_util::command_no_window;
+use crate::spatial_media::{has_gspherical_uuid_box, inject_gspherical_native};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -193,12 +194,53 @@ pub fn sync_video_camera_metadata(
     Ok(())
 }
 
-/// 使用 `google/spatial-media` 為 `.mp4` 注入 YouTube 360° 球面標籤（僅 Spherical）。
+/// 使用 `google/spatial-media`（或內建純 Rust Spatial Media 注入器）為 `.mp4` 注入 YouTube 360° 球面標籤（僅 Spherical）。
+///
+/// 優先嘗試外部 `google/spatial-media`；若環境未安裝 Python 或缺少腳本、或注入失敗，
+/// 自動無縫退回內建純 Rust `GSpherical` 注入器，並於完成後嚴格驗證 `GSpherical` UUID box。
 pub fn inject_video_spatial_media(config: &AppConfig, mp4_path: &Path) -> Result<String, String> {
-    let Some(parent) = mp4_path.parent() else {
+    let abs_mp4 = if mp4_path.is_absolute() {
+        mp4_path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(mp4_path))
+            .unwrap_or_else(|_| mp4_path.to_path_buf())
+    };
+    let abs_mp4 = fs::canonicalize(&abs_mp4).unwrap_or(abs_mp4);
+
+    match try_inject_via_python_spatial_media(config, &abs_mp4) {
+        Ok(msg) => {
+            if has_gspherical_uuid_box(&abs_mp4).unwrap_or(false) {
+                return Ok(msg);
+            }
+            // 若外部腳本未確實寫入標準 GSpherical UUID box，補用內建注入器確保相容 YouTube 360°
+            let native_msg = inject_gspherical_native(&abs_mp4)?;
+            Ok(format!("{native_msg}（外部腳本驗證未通過，已自動補寫）"))
+        }
+        Err(py_err) => {
+            let native_msg = inject_gspherical_native(&abs_mp4)
+                .map_err(|native_err| format!("{py_err}；內建注入器亦失敗：{native_err}"))?;
+            if !has_gspherical_uuid_box(&abs_mp4).unwrap_or(false) {
+                return Err("內建 Spatial Media 注入器執行完成，但驗證未偵測到 GSpherical 標籤".to_string());
+            }
+            Ok(native_msg)
+        }
+    }
+}
+
+fn try_inject_via_python_spatial_media(
+    config: &AppConfig,
+    abs_mp4: &Path,
+) -> Result<String, String> {
+    let Some(parent) = abs_mp4.parent() else {
         return Err("無法取得輸出影片父目錄".to_string());
     };
-    let tmp_injected = parent.join("output_spatial.mp4");
+    let file_name = abs_mp4
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("output.mp4");
+    let tmp_injected = parent.join(format!(".{file_name}.spatial_py_tmp.mp4"));
+    let _ = fs::remove_file(&tmp_injected);
 
     let script = resolve_spatial_media_script(config.spatial_media_path.as_deref());
     let python_bin = resolve_tool_path("python");
@@ -218,13 +260,14 @@ pub fn inject_video_spatial_media(config: &AppConfig, mp4_path: &Path) -> Result
         "python -m spatialmedia".to_string()
     };
 
-    cmd.arg("-i").arg(mp4_path).arg(&tmp_injected);
+    cmd.arg("-i").arg(abs_mp4).arg(&tmp_injected);
 
     let output = cmd
         .output()
         .map_err(|e| format!("啟動 python 執行 spatial-media 失敗：{e}"))?;
 
     if !output.status.success() {
+        let _ = fs::remove_file(&tmp_injected);
         let stderr = decode_output(&output.stderr);
         let stdout = decode_output(&output.stdout);
         return Err(format!(
@@ -233,11 +276,22 @@ pub fn inject_video_spatial_media(config: &AppConfig, mp4_path: &Path) -> Result
     }
 
     if !tmp_injected.exists() || fs::metadata(&tmp_injected).map(|m| m.len()).unwrap_or(0) == 0 {
+        let _ = fs::remove_file(&tmp_injected);
         return Err("spatial-media 未產出有效的輸出檔案".to_string());
     }
 
-    fs::rename(&tmp_injected, mp4_path)
-        .map_err(|e| format!("覆寫注入後 MP4 失敗：{e}"))?;
+    if fs::rename(&tmp_injected, abs_mp4).is_err() {
+        let backup = abs_mp4.with_extension("mp4.bak_py_spatial");
+        let _ = fs::remove_file(&backup);
+        fs::rename(abs_mp4, &backup)
+            .map_err(|e| format!("備份原始 MP4 失敗：{e}"))?;
+        if let Err(e) = fs::rename(&tmp_injected, abs_mp4) {
+            let _ = fs::rename(&backup, abs_mp4);
+            let _ = fs::remove_file(&tmp_injected);
+            return Err(format!("覆寫注入後 MP4 失敗：{e}"));
+        }
+        let _ = fs::remove_file(&backup);
+    }
 
     Ok(format!("已透過 {source_label} 注入 360° 球面標籤（僅 Spherical）"))
 }

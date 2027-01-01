@@ -34,6 +34,8 @@ pub(crate) fn spawn_auto_stitch_and_merge(
         } else {
             Some(app.merge_timeline_entries.clone())
         },
+        export_youtube_timeline: app.merge_export_timeline,
+        timeline_timezone: app.merge_timezone,
     };
 
     let title = if dry_run {
@@ -112,6 +114,9 @@ pub(crate) fn spawn_auto_stitch_and_merge(
                 "已完成所有多檔拼接轉檔（70%），並於時間軸合併階段暫停：已完成分段 {completed} 段，剩餘 {remaining} 項待處理。"
             )),
             MergeOutcome::Completed(report) => {
+                if let Some(ref tl) = report.youtube_timeline {
+                    let _ = tx.send(WorkerMessage::TimelineGenerated(tl.clone()));
+                }
                 let missing_note = if report.skipped_missing.is_empty() {
                     String::new()
                 } else {

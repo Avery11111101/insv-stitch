@@ -1,13 +1,16 @@
 //! 命令列介面解析與子指令分派。
 
 use crate::config::AppConfig;
-use crate::merge::{run_timeline_merge, MergeOptions};
+use crate::merge::{collect_timeline_items, run_timeline_merge, MergeOptions};
 use crate::metadata::{check_exiftool_available, resolve_spatial_media_script};
 use crate::pipeline::run_batch;
 use crate::probe::check_ffprobe_available;
 use crate::scanner::{detect_sd_camera_dirs, filter_by_time_range, is_ascii_path, scan_directory};
 use crate::sdk::probe_sdk_capabilities;
 use crate::staging::{clean_orphan_jobs, get_free_space_bytes};
+use crate::timeline::{
+    parse_timezone_option, probe_and_generate_youtube_timeline, write_timeline_file, TimezoneOption,
+};
 use std::env;
 use std::path::PathBuf;
 
@@ -97,6 +100,11 @@ pub fn run() -> Result<(), String> {
             let force_sdr = rest.iter().any(|a| a == "--force-sdr");
             let prefer_gpu = !rest.iter().any(|a| a == "--cpu-only");
             let dry_run = rest.iter().any(|a| a == "--dry-run");
+            let export_youtube_timeline = !rest.iter().any(|a| a == "--no-timeline");
+            let timeline_timezone = match find_flag_value(rest, "--timezone") {
+                Some(raw) => parse_timezone_option(raw)?,
+                None => TimezoneOption::Auto,
+            };
             let options = MergeOptions {
                 input_dir,
                 output_path,
@@ -106,6 +114,8 @@ pub fn run() -> Result<(), String> {
                 prefer_gpu,
                 dry_run,
                 custom_items: None,
+                export_youtube_timeline,
+                timeline_timezone,
             };
             let report = run_timeline_merge(&cfg, &options, |msg| println!("{msg}"))?;
             let spherical_label = match report.has_spherical_metadata {
@@ -124,6 +134,9 @@ pub fn run() -> Result<(), String> {
                 spherical_label,
                 report.output_path.display(),
             );
+            if let Some(ref tl_path) = report.timeline_file_path {
+                println!("🕒 YouTube 時間軸檔案：{}", tl_path.display());
+            }
             if !report.skipped_missing.is_empty() {
                 println!(
                     "⚠️ 合併時已自動略過 {} 個缺檔項目。",
@@ -132,6 +145,45 @@ pub fn run() -> Result<(), String> {
             }
             if !report.color_report.all_consistent {
                 println!("⚠️ 色彩檢查提醒：偵測到 HDR/SDR 混剪，已自動套用色彩一致性處理。");
+            }
+            Ok(())
+        }
+        "timeline" => {
+            let cfg = AppConfig::load_or_default(&config_path)?;
+            let input_dir = find_flag_value(rest, "--input")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| cfg.output_dir.clone());
+            let include_photos = rest.iter().any(|a| a == "--include-photos");
+            let photo_duration_secs = find_flag_value(rest, "--photo-duration")
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(5.0);
+            let tz = match find_flag_value(rest, "--timezone") {
+                Some(raw) => parse_timezone_option(raw)?,
+                None => TimezoneOption::Auto,
+            };
+            let mut items = collect_timeline_items(&input_dir, include_photos)?;
+            if items.is_empty() {
+                return Err(format!(
+                    "找不到可建立時間軸的 .mp4{} 素材：{}",
+                    if include_photos { " / .jpg / .jpeg / .png" } else { "" },
+                    input_dir.display()
+                ));
+            }
+            let (chapters, text) = probe_and_generate_youtube_timeline(
+                &cfg.ffprobe_path,
+                &mut items,
+                photo_duration_secs,
+                tz,
+            );
+            println!(
+                "🕒 YouTube 說明欄時間軸（共 {} 段｜時區：{}）：\n{}",
+                chapters.len(),
+                tz.display_label(),
+                text.trim_end()
+            );
+            if let Some(out_path) = find_flag_value(rest, "--output").map(PathBuf::from) {
+                write_timeline_file(&out_path, &text)?;
+                println!("✅ 已寫入時間軸檔案：{}", out_path.display());
             }
             Ok(())
         }
@@ -320,8 +372,8 @@ pub fn collect_doctor_lines(cfg: &AppConfig) -> Vec<String> {
         Err(err) => lines.push(format!("  - ExifTool: ⚠️ {err}")),
     }
     match resolve_spatial_media_script(cfg.spatial_media_path.as_deref()) {
-        Some(p) => lines.push(format!("  - spatial-media: ✅ 存在 ({})", p.display())),
-        None => lines.push("  - spatial-media: ⚠️ 未偵測到本地腳本（將嘗試 `python -m spatialmedia`）".to_string()),
+        Some(p) => lines.push(format!("  - spatial-media: ✅ 存在 ({})（內建純 Rust 注入器隨時待命）", p.display())),
+        None => lines.push("  - spatial-media: ✅ 將使用內建純 Rust 360° 球面標籤注入器（免 Python）".to_string()),
     }
     let tmp_ascii = is_ascii_path(&cfg.temp_root_dir);
     lines.push(format!(
@@ -367,6 +419,7 @@ fn print_usage() {
     println!("                     [--colorplus] [--coolingshell] [--accessory-type <N>]");
     println!("                     [--disable-cuda] [--soft-encode] [--soft-decode] [--accel auto|cpu]");
     println!("                     [--image-type jpg|png] [--image-sequence-dir <目錄>] [--export-frame-index <區間>]");
-    println!("  insv-stitch merge [--input <目錄>] [--output <merged.mp4>] [--include-photos] [--photo-duration <秒>] [--force-sdr] [--cpu-only] [--dry-run]");
+    println!("  insv-stitch merge [--input <目錄>] [--output <merged.mp4>] [--include-photos] [--photo-duration <秒>] [--force-sdr] [--cpu-only] [--timezone <auto|+08:00>] [--no-timeline] [--dry-run]");
+    println!("  insv-stitch timeline [--input <目錄>] [--output <timeline.txt>] [--include-photos] [--photo-duration <秒>] [--timezone <auto|+08:00>]");
     println!("  insv-stitch clean-tmp [--config config.json]     清理孤兒暫存資料夾");
 }

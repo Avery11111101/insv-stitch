@@ -3,6 +3,13 @@
 本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
 
 ## v0.4.0（開發中）
+- **合併後 360° 球面標籤自動補打與純 Rust 內建注入器（`src/spatial_media.rs`）**：
+  - 修正 FFmpeg 合併後 `ffprobe` 寬鬆字串比對容易誤判而漏打 360° 標籤的問題，改由 `has_gspherical_uuid_box` 直接檢查 MP4 視訊軌是否真的具備 YouTube 認可的 `GSpherical` UUID box（`ffcc8263-f855-4a93-8814-587a02521fdd`）。
+  - 修正 `src/metadata.rs` 呼叫外部 `google/spatial-media` 時相對路徑失效的問題，並內建零 Python 依賴的純 Rust Spatial Media V1 注入器（支援 `faststart` `stco`/`co64` 偏移修正與 >4 GiB 大檔串流寫入）作為自動備援，完成後二次驗證確保 360° 標籤一定存在。
+- **YouTube 說明欄時間軸生成與時區轉換（`src/timeline.rs`）**：
+  - 合併時可勾選自動輸出 YouTube 說明欄章節時間軸（`<輸出檔名>_timeline.txt`，每段為拍攝時間，短於 1 小時輸出 `MM:SS`、超過 1 小時輸出 `HH:MM:SS`）。
+  - 支援在排序清單階段不需等待合併，直接根據原始 MP4（與選用照片）預先生成 YouTube 跳轉時間軸，GUI 提供即時預覽、一鍵複製與存檔 `.txt`，CLI 新增 `insv-stitch timeline` 子指令與 `merge --timezone / --no-timeline`。
+  - 時區預設為「自動（偵測電腦目前時區）」，亦可手動選擇常用 UTC 偏移時區精準換算 `creation_time`。
 - **批次輸出完整性修復（防漏檔／57 變 56）**：
   - `src/pipeline.rs` 修正 `state.json` 續傳判斷，必須同時驗證目標輸出檔存在且大小 > 0 才略過（避免切換照片格式 `.jpg`↔`.png` 或刪除輸出檔後被誤判略過）；新增不同資料夾同名去重命名（`_2`、`_3`）、SDK 暫存目錄實際產出自動偵測、照片 PNG 失敗自動降級 JPG 重試，以及批次完成後完整統計摘要（總計／新完成／沿用／失敗明細）。
 - **FFmpeg 智慧規則引擎（`src/ffmpeg_rules.rs`）**：

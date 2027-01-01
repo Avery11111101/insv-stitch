@@ -1,8 +1,13 @@
 //! GUI 進階設定區塊（v0.4.0～v0.8.0）與時間軸微調編輯器（v0.10.0）。
 
 use super::tooltips as tip;
-use super::InsvStitchApp;
-use crate::merge::{collect_timeline_items, CustomTimelineEntry, TimelineItemKind};
+use super::{InsvStitchApp, WorkerMessage};
+use crate::merge::{
+    apply_custom_timeline, collect_timeline_items, CustomTimelineEntry, TimelineItemKind,
+};
+use crate::timeline::{
+    default_timeline_path_for_video, probe_and_generate_youtube_timeline, write_timeline_file,
+};
 use eframe::egui;
 use std::path::PathBuf;
 
@@ -224,7 +229,81 @@ pub(crate) fn show_timeline_editor(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                     app.merge_timeline_entries.clear();
                 }
             }
+            if ui
+                .add_enabled(!app.busy, egui::Button::new("生成 YT 時間軸"))
+                .on_hover_text(tip::TIP_PREGENERATE_TIMELINE)
+                .clicked()
+            {
+                let ffprobe = app.config.ffprobe_path.clone();
+                let input_dir = PathBuf::from(app.merge_input_dir.trim());
+                let include_photos = app.merge_include_photos;
+                let photo_dur = app.merge_photo_duration;
+                let tz = app.merge_timezone;
+                let custom_entries = if app.merge_timeline_entries.is_empty() {
+                    None
+                } else {
+                    Some(app.merge_timeline_entries.clone())
+                };
+                app.spawn_task("生成 YouTube 時間軸", move |tx, _pause| {
+                    let mut items = match custom_entries {
+                        Some(entries) => apply_custom_timeline(&entries),
+                        None => collect_timeline_items(&input_dir, include_photos)?,
+                    };
+                    if items.is_empty() {
+                        return Err("目前清單中沒有可生成時間軸的素材。".to_string());
+                    }
+                    let (chapters, text) = probe_and_generate_youtube_timeline(
+                        &ffprobe,
+                        &mut items,
+                        photo_dur,
+                        tz,
+                    );
+                    let _ = tx.send(WorkerMessage::TimelineGenerated(text));
+                    Ok(format!(
+                        "已預先生成 YouTube 時間軸（共 {} 段｜時區：{}）",
+                        chapters.len(),
+                        tz.display_label()
+                    ))
+                });
+            }
         });
+
+        if !app.merge_timeline_preview.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("YT 時間軸預覽")
+                    .on_hover_text("可直接複製貼到 YouTube 說明欄，點時間即可跳轉。");
+                if ui.small_button("複製").clicked() {
+                    ui.ctx().copy_text(app.merge_timeline_preview.clone());
+                    app.logs.push("已複製 YouTube 時間軸至剪貼簿。".to_string());
+                }
+                if ui.small_button("存檔 .txt").clicked() {
+                    let out_mp4 = PathBuf::from(app.merge_output_path.trim());
+                    let tl_path = default_timeline_path_for_video(&out_mp4);
+                    match write_timeline_file(&tl_path, &app.merge_timeline_preview) {
+                        Ok(()) => app.logs.push(format!(
+                            "已儲存 YouTube 時間軸：{}",
+                            tl_path.display()
+                        )),
+                        Err(err) => app.logs.push(format!("儲存時間軸失敗：{err}")),
+                    }
+                }
+                if ui.small_button("清除").clicked() {
+                    app.merge_timeline_preview.clear();
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("yt_timeline_preview_scroll")
+                .max_height(130.0)
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::TextEdit::multiline(&mut app.merge_timeline_preview)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(5)
+                            .code_editor(),
+                    );
+                });
+        }
 
         if app.merge_timeline_entries.is_empty() {
             return;

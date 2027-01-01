@@ -166,4 +166,10 @@ pub(crate) const TIP_EXPORT_FRAME_INDEX: &str =
 pub(crate) const TIP_COLOR_GRADING: &str =
     "進階調色參數：保持 0 代表不調整且不會傳入 MediaSDK CLI；調整後僅傳遞非 0 項目。";
 pub(crate) const TIP_TIMELINE_EDITOR: &str =
-    "載入資料夾素材後可自由調整合併順序（上移／下移或拖曳）、剔除特定片段，以及個別設定每張照片停留秒數。";
+    "載入資料夾素材後可自由調整合併順序（上移／下移）、剔除特定片段，以及個別設定每張照片停留秒數。";
+pub(crate) const TIP_MERGE_EXPORT_TIMELINE: &str =
+    "勾選後將於合併完成時自動在輸出 MP4 旁產生 YouTube 說明欄章節時間軸（_timeline.txt），內容為每段拍攝時間。";
+pub(crate) const TIP_MERGE_TIMEZONE: &str =
+    "設定 YouTube 時間軸中拍攝時間的顯示時區：預設「自動」會依電腦系統時區換算，亦可手動選擇其他時區。";
+pub(crate) const TIP_PREGENERATE_TIMELINE: &str =
+    "不需等待合併完成，直接依目前排序清單（或來源目錄的原始 MP4）探測時長與拍攝時間，立即產生可貼至 YouTube 說明欄的跳轉時間軸。";

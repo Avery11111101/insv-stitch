@@ -8,7 +8,6 @@
 //! - 合併後驗證並透過 `google/spatial-media` 補寫 YouTube 360° 球面標籤。
 
 use crate::config::{AppConfig, OutputFormat, StitchPreset};
-use crate::encoding::decode_output;
 use crate::ffmpeg_rules::{
     build_concat_attempts, build_photo_clip_args, build_photo_clip_attempts,
     build_video_transcode_args, build_video_transcode_attempts, classify_and_diagnose_ffmpeg_error,
@@ -17,6 +16,9 @@ use crate::ffmpeg_rules::{
 };
 use crate::merge_encoder::{detect_tonemap_support, detect_video_encoder_with_probe};
 use crate::process_util::command_no_window;
+use crate::progress_parser::{
+    parse_ffmpeg_progress, read_stream_chunks, FfmpegProgress, StreamChunk,
+};
 #[cfg(test)]
 use crate::merge_encoder::select_best_encoder;
 pub use crate::merge_encoder::EncoderKind;
@@ -24,9 +26,13 @@ use crate::metadata::inject_video_spatial_media;
 use crate::pipeline::{plan_unique_output_paths, ProgressUpdate};
 use crate::probe::{probe_source_media, resolve_tool_path, verify_output_media, SourceMediaInfo};
 use crate::scanner::parse_filename_timestamp;
+use crate::spatial_media::has_gspherical_uuid_box;
 use crate::staging::{commit_output_file, new_job_id, JobTempDir};
+use crate::timeline::{
+    default_timeline_path_for_video, generate_youtube_timeline, write_timeline_file,
+    TimezoneOption,
+};
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -79,6 +85,10 @@ pub struct MergeOptions {
     pub dry_run: bool,
     /// 自訂時間軸順序／剔除／單張照片秒數（`None` 時自動依資料夾時間戳排序）。
     pub custom_items: Option<Vec<CustomTimelineEntry>>,
+    /// 是否於合併時自動輸出 YouTube 說明欄時間軸（`_timeline.txt`）。
+    pub export_youtube_timeline: bool,
+    /// 時間軸拍攝時間所使用的時區（預設自動偵測電腦時區）。
+    pub timeline_timezone: TimezoneOption,
 }
 
 /// HDR / SDR 色彩一致性檢查結果。
@@ -118,6 +128,9 @@ pub struct MergeReport {
     pub color_report: ColorConsistencyReport,
     pub output_path: PathBuf,
     pub has_spherical_metadata: Option<bool>,
+    #[cfg_attr(not(feature = "gui"), allow(dead_code))]
+    pub youtube_timeline: Option<String>,
+    pub timeline_file_path: Option<PathBuf>,
 }
 
 /// 依據待拼接的來源清單，預先產生將輸出於 `output_dir` 的時間軸項目，並依拍攝時間自動排序。
@@ -469,6 +482,8 @@ where
         completed: 0,
         total: 0,
         fraction: 0.0,
+        sub_fraction: None,
+        detail: String::new(),
     });
     let raw_items = if let Some(ref custom) = options.custom_items {
         apply_custom_timeline(custom)
@@ -547,6 +562,8 @@ where
             completed: 0,
             total: total_steps,
             fraction: 0.05 * ((idx + 1) as f32 / item_count as f32),
+            sub_fraction: Some((idx + 1) as f32 / item_count as f32),
+            detail: "ffprobe 讀取解析度、幀率與音軌資訊...".to_string(),
         });
         if let Ok(info) = probe_source_media(&config.ffprobe_path, &item.path) {
             item.media_info = Some(info);
@@ -630,6 +647,21 @@ where
     }
 
     if options.dry_run {
+        let yt_preview = if options.export_youtube_timeline {
+            let (_, text) = generate_youtube_timeline(
+                &items,
+                options.photo_duration_secs,
+                options.timeline_timezone,
+            );
+            log(&format!(
+                "🕒 [dry-run] 預覽 YouTube 說明欄時間軸（時區：{}）：\n{}",
+                options.timeline_timezone.display_label(),
+                text.trim_end()
+            ));
+            Some(text)
+        } else {
+            None
+        };
         log(&format!(
             "[dry-run] 預計合併 {video_count} 支影片、{photo_count} 張照片（完整轉碼 {to_transcode}、僅音軌統一 {planned_audio_only}）→ {}",
             options.output_path.display()
@@ -645,6 +677,8 @@ where
             color_report,
             output_path: options.output_path.clone(),
             has_spherical_metadata: None,
+            youtube_timeline: yt_preview,
+            timeline_file_path: None,
         }));
     }
 
@@ -670,12 +704,15 @@ where
         }
 
         let name = item.path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let seg_count = items.len().max(1) as f32;
         on_progress(ProgressUpdate {
             stage: format!("準備分段素材 ({}/{})", idx + 1, items.len()),
             current_item: name.clone(),
             completed: idx,
             total: total_steps,
-            fraction: 0.05 + 0.75 * (idx as f32 / items.len().max(1) as f32),
+            fraction: 0.05 + 0.75 * (idx as f32 / seg_count),
+            sub_fraction: Some(0.0),
+            detail: "準備啟動 FFmpeg...".to_string(),
         });
         match item.kind {
             TimelineItemKind::Photo => {
@@ -690,11 +727,25 @@ where
                     item.path.display()
                 ));
                 let attempts = build_photo_clip_attempts(&item.path, &seg, dur, &spec, encoder);
-                run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log)?;
+                let stage_label = format!("照片轉片段 ({}/{})", idx + 1, items.len());
+                run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log, |prog| {
+                    let sub = prog.fraction(Some(dur));
+                    let overall = 0.05 + 0.75 * ((idx as f32 + sub.unwrap_or(0.0)) / seg_count);
+                    on_progress(ProgressUpdate {
+                        stage: stage_label.clone(),
+                        current_item: name.clone(),
+                        completed: idx,
+                        total: total_steps,
+                        fraction: overall.clamp(0.0, 1.0),
+                        sub_fraction: sub,
+                        detail: prog.format_detail(Some(dur)),
+                    });
+                })?;
                 segment_paths.push(seg);
                 transcoded_count += 1;
             }
             TimelineItemKind::Video => {
+                let expected_dur = item.media_info.as_ref().and_then(|i| i.duration_secs);
                 let action = match item.media_info.as_ref() {
                     Some(info) => decide_video_segment_action(info, &spec),
                     None => SegmentAction::FullTranscode {
@@ -727,7 +778,21 @@ where
                             inject_silence,
                             true,
                         );
-                        run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log)?;
+                        let stage_label = format!("統一音軌 ({}/{})", idx + 1, items.len());
+                        run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log, |prog| {
+                            let sub = prog.fraction(expected_dur);
+                            let overall =
+                                0.05 + 0.75 * ((idx as f32 + sub.unwrap_or(0.0)) / seg_count);
+                            on_progress(ProgressUpdate {
+                                stage: stage_label.clone(),
+                                current_item: name.clone(),
+                                completed: idx,
+                                total: total_steps,
+                                fraction: overall.clamp(0.0, 1.0),
+                                sub_fraction: sub,
+                                detail: prog.format_detail(expected_dur),
+                            });
+                        })?;
                         segment_paths.push(seg);
                         audio_only_count += 1;
                     }
@@ -752,7 +817,21 @@ where
                             inject_silence,
                             false,
                         );
-                        run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log)?;
+                        let stage_label = format!("統一轉碼 ({}/{})", idx + 1, items.len());
+                        run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log, |prog| {
+                            let sub = prog.fraction(expected_dur);
+                            let overall =
+                                0.05 + 0.75 * ((idx as f32 + sub.unwrap_or(0.0)) / seg_count);
+                            on_progress(ProgressUpdate {
+                                stage: stage_label.clone(),
+                                current_item: name.clone(),
+                                completed: idx,
+                                total: total_steps,
+                                fraction: overall.clamp(0.0, 1.0),
+                                sub_fraction: sub,
+                                detail: prog.format_detail(expected_dur),
+                            });
+                        })?;
                         segment_paths.push(seg);
                         transcoded_count += 1;
                     }
@@ -764,7 +843,9 @@ where
             current_item: name,
             completed: idx + 1,
             total: total_steps,
-            fraction: 0.05 + 0.75 * ((idx + 1) as f32 / items.len().max(1) as f32),
+            fraction: 0.05 + 0.75 * ((idx + 1) as f32 / seg_count),
+            sub_fraction: Some(1.0),
+            detail: String::new(),
         });
     }
 
@@ -773,63 +854,132 @@ where
     fs::write(&concat_list, list_content)
         .map_err(|e| format!("無法寫入 concat 清單：{e}"))?;
 
+    let total_timeline_secs: f64 = items
+        .iter()
+        .map(|it| match it.kind {
+            TimelineItemKind::Photo => it
+                .photo_duration_override
+                .unwrap_or(options.photo_duration_secs),
+            TimelineItemKind::Video => it
+                .media_info
+                .as_ref()
+                .and_then(|m| m.duration_secs)
+                .unwrap_or(0.0),
+        })
+        .sum();
+    let expected_total_dur = if total_timeline_secs > 0.1 {
+        Some(total_timeline_secs)
+    } else {
+        None
+    };
+
+    let merged_name = options
+        .output_path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
     let staged_merged = job_dir.path().join("merged.mp4");
     on_progress(ProgressUpdate {
         stage: "無損時間軸拼接中".to_string(),
-        current_item: options
-            .output_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
+        current_item: merged_name.clone(),
         completed: items.len(),
         total: total_steps,
-        fraction: 0.85,
+        fraction: 0.80,
+        sub_fraction: Some(0.0),
+        detail: "啟動 FFmpeg 拼接...".to_string(),
     });
     log("🎬 正在執行時間軸拼接（優先無損 -c copy，若遇時間戳或串流差異將自動切換救援規則）...");
     let concat_attempts = build_concat_attempts(&concat_list, &staged_merged, &spec, encoder);
-    run_ffmpeg_attempts(&ffmpeg, &concat_attempts, &mut log)?;
+    run_ffmpeg_attempts(&ffmpeg, &concat_attempts, &mut log, |prog| {
+        let sub = prog.fraction(expected_total_dur);
+        let overall = 0.80 + 0.14 * sub.unwrap_or(0.0);
+        on_progress(ProgressUpdate {
+            stage: "時間軸拼接中".to_string(),
+            current_item: merged_name.clone(),
+            completed: items.len(),
+            total: total_steps,
+            fraction: overall.clamp(0.0, 1.0),
+            sub_fraction: sub,
+            detail: prog.format_detail(expected_total_dur),
+        });
+    })?;
 
     on_progress(ProgressUpdate {
         stage: "驗證與補寫 360° 球面標籤".to_string(),
-        current_item: options
-            .output_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
+        current_item: merged_name.clone(),
         completed: items.len() + 1,
         total: total_steps,
         fraction: 0.94,
+        sub_fraction: None,
+        detail: "檢查 GSpherical 360° 標籤並寫入...".to_string(),
     });
-    let mut spherical = None;
+    let mut spherical = match has_gspherical_uuid_box(&staged_merged) {
+        Ok(found) => Some(found),
+        Err(_) => None,
+    };
     if let Ok(report) = verify_output_media(&config.ffprobe_path, &staged_merged) {
-        spherical = Some(report.has_spherical_metadata);
-        log(&format!("🔍 合併檔驗證：{}", report.raw_summary));
+        if spherical == Some(true) {
+            log(&format!("🔍 合併檔驗證：{}（已確認 GSpherical UUID box）", report.raw_summary));
+        } else {
+            log("🔍 合併檔驗證：FFmpeg 合併後缺少標準 YouTube 360° GSpherical 標籤，準備自動注入...");
+        }
     }
 
     if config.default_preset.inject_spatial_media && spherical != Some(true) {
         match inject_video_spatial_media(config, &staged_merged) {
             Ok(msg) => {
-                log(&format!("✅ {msg}"));
-                spherical = Some(true);
+                let verified = has_gspherical_uuid_box(&staged_merged).unwrap_or(false);
+                if verified {
+                    log(&format!("✅ {msg}（已二次驗證 GSpherical 360° 標籤存在）"));
+                    spherical = Some(true);
+                } else {
+                    log(&format!("⚠️ {msg}，但二次驗證未偵測到 GSpherical 標籤"));
+                    spherical = Some(false);
+                }
             }
-            Err(err) => log(&format!("⚠️ YouTube 球面標籤注入警告：{err}")),
+            Err(err) => {
+                log(&format!("⚠️ YouTube 球面標籤注入警告：{err}"));
+                spherical = Some(false);
+            }
         }
     }
 
     let move_mode = commit_output_file(&staged_merged, &options.output_path)?;
+
+    let (youtube_timeline, timeline_file_path) = if options.export_youtube_timeline {
+        let (_, text) = generate_youtube_timeline(
+            &items,
+            options.photo_duration_secs,
+            options.timeline_timezone,
+        );
+        let tl_path = default_timeline_path_for_video(&options.output_path);
+        match write_timeline_file(&tl_path, &text) {
+            Ok(()) => {
+                log(&format!(
+                    "🕒 已輸出 YouTube 時間軸（時區：{}）：{}",
+                    options.timeline_timezone.display_label(),
+                    tl_path.display()
+                ));
+                (Some(text), Some(tl_path))
+            }
+            Err(err) => {
+                log(&format!("⚠️ 寫入 YouTube 時間軸警告：{err}"));
+                (Some(text), None)
+            }
+        }
+    } else {
+        (None, None)
+    };
+
     on_progress(ProgressUpdate {
         stage: "合併完成".to_string(),
-        current_item: options
-            .output_path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned(),
+        current_item: merged_name,
         completed: total_steps,
         total: total_steps,
         fraction: 1.0,
+        sub_fraction: Some(1.0),
+        detail: String::new(),
     });
     log(&format!(
         "✅ 合併完成（{move_mode}）：{}",
@@ -847,15 +997,22 @@ where
         color_report,
         output_path: options.output_path.clone(),
         has_spherical_metadata: spherical,
+        youtube_timeline,
+        timeline_file_path,
     }))
 }
 
 /// 依序嘗試 FFmpeg 多層容錯策略，遇可救援錯誤時自動降級，遇不可重試 I/O 錯誤則立即中止並提供中文診斷。
-fn run_ffmpeg_attempts<FLog: FnMut(&str)>(
+fn run_ffmpeg_attempts<FLog, FProg>(
     ffmpeg_bin: &Path,
     attempts: &[FfmpegAttempt],
     log: &mut FLog,
-) -> Result<(), String> {
+    mut on_progress: FProg,
+) -> Result<(), String>
+where
+    FLog: FnMut(&str),
+    FProg: FnMut(FfmpegProgress),
+{
     let mut last_err = String::new();
     for (idx, attempt) in attempts.iter().enumerate() {
         if idx > 0 {
@@ -866,9 +1023,14 @@ fn run_ffmpeg_attempts<FLog: FnMut(&str)>(
                 attempt.label
             ));
         }
-        match run_ffmpeg_streaming(ffmpeg_bin, &attempt.args, |line| {
-            log(&format!("   [FFmpeg] {line}"));
-        }) {
+        match run_ffmpeg_streaming(
+            ffmpeg_bin,
+            &attempt.args,
+            |line| {
+                log(&format!("   [FFmpeg] {line}"));
+            },
+            &mut on_progress,
+        ) {
             Ok(()) => return Ok(()),
             Err(raw_lines) => {
                 let diag = classify_and_diagnose_ffmpeg_error(&raw_lines);
@@ -894,11 +1056,16 @@ fn run_ffmpeg_attempts<FLog: FnMut(&str)>(
     Err(last_err)
 }
 
-fn run_ffmpeg_streaming<FLog: FnMut(&str)>(
+fn run_ffmpeg_streaming<FLog, FProg>(
     ffmpeg_bin: &Path,
     args: &[String],
     mut on_line: FLog,
-) -> Result<(), Vec<String>> {
+    mut on_progress: FProg,
+) -> Result<(), Vec<String>>
+where
+    FLog: FnMut(&str),
+    FProg: FnMut(FfmpegProgress),
+{
     let mut child = command_no_window(ffmpeg_bin)
         .args(args)
         .stdout(Stdio::null())
@@ -908,28 +1075,20 @@ fn run_ffmpeg_streaming<FLog: FnMut(&str)>(
 
     let mut last_lines: Vec<String> = Vec::new();
     if let Some(stderr) = child.stderr.take() {
-        let mut reader = BufReader::new(stderr);
-        let mut buf = Vec::new();
-        while let Ok(n) = reader.read_until(b'\n', &mut buf) {
-            if n == 0 {
-                break;
+        read_stream_chunks(stderr, |chunk| {
+            let text = match chunk {
+                StreamChunk::Progress(t) | StreamChunk::Line(t) => t,
+            };
+            if let Some(prog) = parse_ffmpeg_progress(&text) {
+                on_progress(prog);
+                return;
             }
-            let text = decode_output(&buf);
-            buf.clear();
-            // FFmpeg 進度列常用 \r 更新；保留最後一個非空片段避免洗版
-            if let Some(seg) = text
-                .split('\r')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .last()
-            {
-                on_line(seg);
-                last_lines.push(seg.to_string());
-                if last_lines.len() > 30 {
-                    last_lines.remove(0);
-                }
+            on_line(&text);
+            last_lines.push(text);
+            if last_lines.len() > 30 {
+                last_lines.remove(0);
             }
-        }
+        });
     }
 
     let status = child
@@ -1219,12 +1378,15 @@ mod tests {
                 completed: 2,
                 total: 2,
                 fraction: 1.0,
+                sub_fraction: Some(1.0),
+                detail: "Insta360 SDK 100%".to_string(),
             },
             0.0,
             0.70,
             "階段 1/2 拼接轉檔",
         );
         assert!((p1.fraction - 0.70).abs() < 1e-5);
+        assert_eq!(p1.detail, "Insta360 SDK 100%");
 
         let p2 = crate::pipeline::remap_progress(
             ProgressUpdate {
@@ -1233,12 +1395,15 @@ mod tests {
                 completed: 1,
                 total: 2,
                 fraction: 0.5,
+                sub_fraction: Some(0.5),
+                detail: "FFmpeg 50%｜00:15 / 00:30｜2.00x".to_string(),
             },
             0.70,
             1.00,
             "階段 2/2 時間軸合併",
         );
         assert!((p2.fraction - 0.85).abs() < 1e-5);
+        assert_eq!(p2.sub_fraction, Some(0.5));
     }
 
     #[test]

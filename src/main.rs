@@ -17,10 +17,13 @@ mod metadata;
 mod pipeline;
 mod probe;
 mod process_util;
+mod progress_parser;
 mod scanner;
 mod sdk;
+mod spatial_media;
 mod staging;
 mod state;
+mod timeline;
 
 /// 在 Windows GUI Release 版（`windows_subsystem = "windows"`）中，
 /// 若使用者是從終端機帶參數呼叫 CLI 子指令，嘗試附加至父層終端機以正常輸出文字；

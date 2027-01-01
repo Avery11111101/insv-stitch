@@ -18,6 +18,7 @@ mod workflow;
 use crate::config::AppConfig;
 use crate::merge::{build_planned_timeline_entries, CustomTimelineEntry};
 use crate::pipeline::ProgressUpdate;
+use crate::timeline::TimezoneOption;
 use datetime_picker::{DateTimePickerState, DateTimeTarget};
 use dialog::{pick_paths, PickerKind, PickerTarget};
 use monitor::ResourceMonitor;
@@ -44,6 +45,7 @@ pub(crate) enum WorkerMessage {
     DoctorLines(Vec<String>),
     ScannedFiles(Vec<PathBuf>),
     AutoMergeReady(Vec<PathBuf>, bool),
+    TimelineGenerated(String),
     PathsPicked(PickerTarget, Vec<PathBuf>),
     Finished(Result<String, String>),
 }
@@ -89,6 +91,9 @@ pub struct InsvStitchApp {
     pub(crate) merge_force_sdr: bool,
     pub(crate) merge_prefer_gpu: bool,
     pub(crate) merge_dry_run: bool,
+    pub(crate) merge_export_timeline: bool,
+    pub(crate) merge_timezone: TimezoneOption,
+    pub(crate) merge_timeline_preview: String,
     pub(crate) merge_timeline_entries: Vec<CustomTimelineEntry>,
 
     // 設定文字欄位暫存（便於直接編輯路徑與數值）
@@ -192,6 +197,9 @@ impl InsvStitchApp {
             merge_force_sdr: false,
             merge_prefer_gpu: true,
             merge_dry_run: false,
+            merge_export_timeline: true,
+            merge_timezone: TimezoneOption::Auto,
+            merge_timeline_preview: String::new(),
             merge_timeline_entries: Vec::new(),
             output_size_text,
             bitrate_text,
@@ -241,6 +249,8 @@ impl InsvStitchApp {
             completed: 0,
             total: 0,
             fraction: 0.0,
+            sub_fraction: None,
+            detail: String::new(),
         });
         self.logs.push(format!("開始：{title}"));
         thread::spawn(move || {
@@ -380,6 +390,9 @@ impl InsvStitchApp {
                         self.pending_auto_merge_dry_run = dry_run;
                         refresh_timeline = true;
                         self.active_tab = ActiveTab::Merge;
+                    }
+                    WorkerMessage::TimelineGenerated(text) => {
+                        self.merge_timeline_preview = text;
                     }
                     WorkerMessage::PathsPicked(target, paths) => picked_batches.push((target, paths)),
                     WorkerMessage::Finished(res) => {
@@ -574,12 +587,17 @@ impl InsvStitchApp {
             let current_item = p.current_item.clone();
             let completed = p.completed;
             let total = p.total;
-            let fraction = p.fraction;
+            let fraction = p.fraction.clamp(0.0, 1.0);
+            let sub_fraction = p.sub_fraction.map(|v| v.clamp(0.0, 1.0));
+            let detail = p.detail.clone();
             let elapsed = self
                 .task_started_at
                 .map(|t| t.elapsed().as_secs_f64())
                 .unwrap_or(0.0);
-            let eta_text = if completed > 0 && total > completed {
+            let eta_text = if elapsed >= 2.0 && fraction >= 0.01 && fraction < 0.999 {
+                let remain = elapsed * (1.0 - fraction as f64) / fraction as f64;
+                format!("預估剩餘 {}", format_duration(remain))
+            } else if completed > 0 && total > completed {
                 let per_item = elapsed / completed as f64;
                 let remain = per_item * (total - completed) as f64;
                 format!("預估剩餘 {}", format_duration(remain))
@@ -619,14 +637,33 @@ impl InsvStitchApp {
                     });
                 });
                 let bar = if total > 0 {
-                    egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-                        .show_percentage()
+                    egui::ProgressBar::new(fraction)
                         .animate(true)
-                        .text(format!("{completed} / {total}（{:.0}%）", fraction * 100.0))
+                        .text(format!(
+                            "總進度 {completed} / {total}（{:.1}%）",
+                            fraction * 100.0
+                        ))
                 } else {
                     egui::ProgressBar::new(0.0).animate(true).text("分析／執行中...")
                 };
                 ui.add(bar);
+
+                if let Some(sub) = sub_fraction {
+                    ui.add_space(3.0);
+                    let sub_text = if detail.is_empty() {
+                        format!("目前項目 {:.0}%", sub * 100.0)
+                    } else {
+                        detail
+                    };
+                    let sub_bar = egui::ProgressBar::new(sub)
+                        .desired_height(15.0)
+                        .animate(sub < 1.0)
+                        .text(sub_text);
+                    ui.add(sub_bar);
+                } else if !detail.is_empty() {
+                    ui.add_space(2.0);
+                    ui.small(detail);
+                }
             });
             if want_pause {
                 self.request_pause();
