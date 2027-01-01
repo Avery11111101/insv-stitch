@@ -133,7 +133,7 @@ pub fn collect_timeline_items(dir: &Path, include_photos: bool) -> Result<Vec<Ti
             .map(|e| e.to_ascii_lowercase());
         let kind = match ext.as_deref() {
             Some("mp4") => TimelineItemKind::Video,
-            Some("jpg") | Some("jpeg") if include_photos => TimelineItemKind::Photo,
+            Some("jpg") | Some("jpeg") | Some("png") if include_photos => TimelineItemKind::Photo,
             _ => continue,
         };
         let timestamp = parse_filename_timestamp(&path);
