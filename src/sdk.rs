@@ -7,7 +7,11 @@ use crate::config::{AppConfig, HdrMode, OutputFormat, StitchPreset};
 use crate::encoding::decode_output;
 use crate::process_util::command_no_window;
 use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
+use std::process::Stdio;
+use std::sync::mpsc;
+use std::thread;
 
 /// 由 `MediaSDKTest -help` 解析出的實際支援旗標能力。
 #[derive(Debug, Clone, Default)]
@@ -22,6 +26,18 @@ pub struct SdkCapabilities {
     pub supports_soft_encode_toggle: bool,
     /// 是否支援 `-enable_soft_decode`（預設 `false`，代表硬體解碼預設開啟）。
     pub supports_soft_decode_toggle: bool,
+    /// 是否支援 `--debug` / `--log_level` / `--log_file`。
+    pub supports_debug_flags: bool,
+    /// 是否支援 `-enable_colorplus`。
+    pub supports_colorplus: bool,
+    /// 是否支援 `-enable_coolingshell`。
+    pub supports_coolingshell: bool,
+    /// 是否支援 `-camera_accessory_type`。
+    pub supports_accessory_type: bool,
+    /// 是否支援影格序列輸出（`-image_sequence_dir` / `-export_frame_index`）。
+    pub supports_image_sequence: bool,
+    /// 是否支援進階調色參數（以 `-exposure` 為代表）。
+    pub supports_color_grading: bool,
     /// 若 SDK 有提供 HDR 相關旗標（如 `-enable_hdr`），記錄其名稱。
     pub hdr_flag: Option<String>,
     /// 若 SDK 有提供 Dolby Vision 相關旗標（如 `-enable_dolby_vision`），記錄其名稱。
@@ -69,6 +85,17 @@ pub fn parse_sdk_capabilities(help_text: &str) -> SdkCapabilities {
     let supports_image_processing_accel = supported_flags.contains("-image_processing_accel");
     let supports_soft_encode_toggle = supported_flags.contains("-enable_soft_encode");
     let supports_soft_decode_toggle = supported_flags.contains("-enable_soft_decode");
+    let supports_debug_flags = supported_flags.contains("--debug")
+        || supported_flags.contains("--log_level")
+        || supported_flags.contains("--log_file");
+    let supports_colorplus = supported_flags.contains("-enable_colorplus");
+    let supports_coolingshell = supported_flags.contains("-enable_coolingshell");
+    let supports_accessory_type = supported_flags.contains("-camera_accessory_type");
+    let supports_image_sequence = supported_flags.contains("-image_sequence_dir")
+        || supported_flags.contains("-export_frame_index");
+    let supports_color_grading = supported_flags.contains("-exposure")
+        || supported_flags.contains("-contrast")
+        || supported_flags.contains("-saturation");
     SdkCapabilities {
         supported_flags,
         supports_10bit,
@@ -76,6 +103,12 @@ pub fn parse_sdk_capabilities(help_text: &str) -> SdkCapabilities {
         supports_image_processing_accel,
         supports_soft_encode_toggle,
         supports_soft_decode_toggle,
+        supports_debug_flags,
+        supports_colorplus,
+        supports_coolingshell,
+        supports_accessory_type,
+        supports_image_sequence,
+        supports_color_grading,
         hdr_flag,
         dolby_vision_flag,
     }
@@ -220,9 +253,9 @@ pub fn build_sdk_args(
         args.push(size.to_string());
     }
 
-    if *target_format == OutputFormat::Jpg {
+    if matches!(*target_format, OutputFormat::Jpg | OutputFormat::Png) {
         args.push("-image_type".to_string());
-        args.push("jpg".to_string());
+        args.push(target_format.extension().to_string());
     }
 
     if *target_format == OutputFormat::Mp4 {
@@ -270,17 +303,110 @@ pub fn build_sdk_args(
         args.push("-enable_defringe".to_string());
     }
 
-    // 明確要求影像處理使用自動硬體加速（若舊版 SDK 不支援，validate_sdk_command 會自動略過）。
+    // === v0.5.0：畫質增強與配件補償 ===
+    if preset.enable_colorplus {
+        args.push("-enable_colorplus".to_string());
+    }
+    if preset.enable_coolingshell {
+        args.push("-enable_coolingshell".to_string());
+    }
+    if let Some(acc) = preset.camera_accessory_type {
+        args.push("-camera_accessory_type".to_string());
+        args.push(acc.to_string());
+    }
+
+    // === v0.6.0：硬體加速手動切換（容錯用） ===
+    if preset.disable_cuda {
+        args.push("-disable_cuda".to_string());
+    }
+    if preset.enable_soft_encode {
+        args.push("-enable_soft_encode".to_string());
+    }
+    if preset.enable_soft_decode {
+        args.push("-enable_soft_decode".to_string());
+    }
+    let accel_mode = if preset.image_processing_accel.eq_ignore_ascii_case("cpu") {
+        "cpu"
+    } else {
+        "auto"
+    };
     args.push("-image_processing_accel".to_string());
-    args.push("auto".to_string());
+    args.push(accel_mode.to_string());
+
+    // === v0.7.0：影格序列匯出 ===
+    if let Some(ref seq_dir) = preset.image_sequence_dir {
+        let s = seq_dir.to_string_lossy();
+        if !s.trim().is_empty() {
+            args.push("-image_sequence_dir".to_string());
+            args.push(s.trim().to_string());
+        }
+    }
+    if let Some(ref frame_idx) = preset.export_frame_index {
+        let trimmed = frame_idx.trim();
+        if !trimmed.is_empty() {
+            args.push("-export_frame_index".to_string());
+            args.push(trimmed.to_string());
+        }
+    }
+
+    // === v0.8.0：進階調色參數（11 項，僅傳遞非 0 值） ===
+    let cg = &preset.color_grading;
+    let grading_pairs: [(&str, i32, i32, i32); 11] = [
+        ("-exposure", cg.exposure, -100, 100),
+        ("-highlights", cg.highlights, -100, 100),
+        ("-shadows", cg.shadows, -100, 100),
+        ("-contrast", cg.contrast, -100, 100),
+        ("-brightness", cg.brightness, -100, 100),
+        ("-blackpoint", cg.blackpoint, -100, 100),
+        ("-saturation", cg.saturation, -100, 100),
+        ("-vibrance", cg.vibrance, -100, 100),
+        ("-warmth", cg.warmth, -100, 100),
+        ("-tint", cg.tint, -100, 100),
+        ("-definition", cg.definition, 0, 100),
+    ];
+    for (flag, value, min_v, max_v) in grading_pairs {
+        if value != 0 {
+            args.push(flag.to_string());
+            args.push(value.clamp(min_v, max_v).to_string());
+        }
+    }
+
+    // === v0.4.0：除錯與日誌診斷 ===
+    if preset.enable_debug_log {
+        args.push("--debug".to_string());
+    }
+    if let Some(ref level) = preset.log_level {
+        let trimmed = level.trim();
+        if !trimmed.is_empty() {
+            args.push("--log_level".to_string());
+            args.push(trimmed.to_ascii_lowercase());
+        }
+    }
+    if let Some(ref log_file) = preset.log_file {
+        let s = log_file.to_string_lossy();
+        if !s.trim().is_empty() {
+            args.push("--log_file".to_string());
+            args.push(s.trim().to_string());
+        }
+    }
 
     args
 }
 
 /// 執行 `MediaSDKTest`（執行前已驗證旗標）並以 UTF-8/CP950 安全解碼輸出。
+#[allow(dead_code)]
 pub fn run_sdk_stitch(
     config: &AppConfig,
     args: &[String],
+) -> Result<String, String> {
+    run_sdk_stitch_streaming(config, args, |_| {})
+}
+
+/// 執行 `MediaSDKTest` 並逐行即時串流 stdout/stderr 輸出至回呼函式。
+pub fn run_sdk_stitch_streaming<FLog: FnMut(&str)>(
+    config: &AppConfig,
+    args: &[String],
+    mut on_line: FLog,
 ) -> Result<String, String> {
     if !config.sdk_exe_path.exists() {
         return Err(format!(
@@ -289,25 +415,78 @@ pub fn run_sdk_stitch(
         ));
     }
 
-    let output = command_no_window(&config.sdk_exe_path)
+    let mut child = command_no_window(&config.sdk_exe_path)
         .args(args)
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("啟動 MediaSDK 執行檔失敗：{e}"))?;
 
-    let stdout = decode_output(&output.stdout);
-    let stderr = decode_output(&output.stderr);
-    if !output.status.success() {
+    let (tx, rx) = mpsc::channel::<String>();
+    let mut handles = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let tx_out = tx.clone();
+        handles.push(thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut buf = Vec::new();
+            while let Ok(n) = reader.read_until(b'\n', &mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let line = decode_output(&buf).trim_end_matches(&['\r', '\n'][..]).to_string();
+                buf.clear();
+                if !line.is_empty() {
+                    let _ = tx_out.send(line);
+                }
+            }
+        }));
+    }
+    if let Some(stderr) = child.stderr.take() {
+        let tx_err = tx.clone();
+        handles.push(thread::spawn(move || {
+            let mut reader = BufReader::new(stderr);
+            let mut buf = Vec::new();
+            while let Ok(n) = reader.read_until(b'\n', &mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let line = decode_output(&buf).trim_end_matches(&['\r', '\n'][..]).to_string();
+                buf.clear();
+                if !line.is_empty() {
+                    let _ = tx_err.send(line);
+                }
+            }
+        }));
+    }
+    drop(tx);
+
+    let mut collected = String::new();
+    for line in rx {
+        on_line(&line);
+        collected.push_str(&line);
+        collected.push('\n');
+    }
+
+    for h in handles {
+        let _ = h.join();
+    }
+
+    let status = child
+        .wait()
+        .map_err(|e| format!("等待 MediaSDK 結束失敗：{e}"))?;
+    if !status.success() {
         return Err(format!(
-            "MediaSDK 執行失敗（code={:?}）\nstdout: {stdout}\nstderr: {stderr}",
-            output.status.code()
+            "MediaSDK 執行失敗（code={:?}）\n{collected}",
+            status.code()
         ));
     }
-    Ok(format!("{stdout}{stderr}"))
+    Ok(collected)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn builds_expected_flags_with_directionlock_guard_and_disable_flowstate() {
@@ -439,5 +618,61 @@ mod tests {
         );
         assert!(args.contains(&"-image_processing_accel".to_string()));
         assert!(args.contains(&"auto".to_string()));
+    }
+
+    #[test]
+    fn builds_extended_flags_for_debug_enhancements_accel_png_seq_and_grading() {
+        let cfg = AppConfig::default();
+        let mut preset = StitchPreset::default();
+        preset.enable_debug_log = true;
+        preset.log_level = Some("verbose".to_string());
+        preset.log_file = Some(PathBuf::from("C:/tmp/sdk.log"));
+        preset.enable_colorplus = true;
+        preset.enable_coolingshell = true;
+        preset.camera_accessory_type = Some(2);
+        preset.disable_cuda = true;
+        preset.enable_soft_encode = true;
+        preset.enable_soft_decode = true;
+        preset.image_processing_accel = "cpu".to_string();
+        preset.image_sequence_dir = Some(PathBuf::from("C:/tmp/seq"));
+        preset.export_frame_index = Some("20-50-30".to_string());
+        preset.color_grading.exposure = 15;
+        preset.color_grading.saturation = -20;
+        preset.color_grading.definition = 150; // 應被 clamp 至 100
+
+        let args = build_sdk_args(
+            &cfg,
+            &preset,
+            &OutputFormat::Png,
+            Some("11904x5952"),
+            Path::new("E:/DCIM/Camera01/IMG_001.insp"),
+            Path::new("D:/tmp/job_5/out.png"),
+        );
+
+        assert!(args.contains(&"-image_type".to_string()));
+        assert!(args.contains(&"png".to_string()));
+        assert!(args.contains(&"--debug".to_string()));
+        assert!(args.contains(&"--log_level".to_string()));
+        assert!(args.contains(&"verbose".to_string()));
+        assert!(args.contains(&"--log_file".to_string()));
+        assert!(args.contains(&"-enable_colorplus".to_string()));
+        assert!(args.contains(&"-enable_coolingshell".to_string()));
+        assert!(args.contains(&"-camera_accessory_type".to_string()));
+        assert!(args.contains(&"2".to_string()));
+        assert!(args.contains(&"-disable_cuda".to_string()));
+        assert!(args.contains(&"-enable_soft_encode".to_string()));
+        assert!(args.contains(&"-enable_soft_decode".to_string()));
+        assert!(args.contains(&"cpu".to_string()));
+        assert!(args.contains(&"-image_sequence_dir".to_string()));
+        assert!(args.contains(&"-export_frame_index".to_string()));
+        assert!(args.contains(&"20-50-30".to_string()));
+        assert!(args.contains(&"-exposure".to_string()));
+        assert!(args.contains(&"15".to_string()));
+        assert!(args.contains(&"-saturation".to_string()));
+        assert!(args.contains(&"-20".to_string()));
+        assert!(args.contains(&"-definition".to_string()));
+        assert!(args.contains(&"100".to_string()));
+        // 未調整的 0 值不應出現
+        assert!(!args.contains(&"-contrast".to_string()));
     }
 }

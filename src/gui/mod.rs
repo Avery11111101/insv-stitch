@@ -11,9 +11,11 @@ mod dialog;
 mod monitor;
 mod tooltips;
 mod updater;
+mod views_advanced;
 mod views_ops;
 
 use crate::config::AppConfig;
+use crate::merge::CustomTimelineEntry;
 use crate::pipeline::ProgressUpdate;
 use datetime_picker::{DateTimePickerState, DateTimeTarget};
 use dialog::{pick_paths, PickerKind, PickerTarget};
@@ -69,11 +71,16 @@ pub struct InsvStitchApp {
     pub(crate) merge_force_sdr: bool,
     pub(crate) merge_prefer_gpu: bool,
     pub(crate) merge_dry_run: bool,
+    pub(crate) merge_timeline_entries: Vec<CustomTimelineEntry>,
 
     // 設定文字欄位暫存（便於直接編輯路徑與數值）
     pub(crate) output_size_text: String,
     pub(crate) bitrate_text: String,
     pub(crate) spatial_media_text: String,
+    pub(crate) log_file_text: String,
+    pub(crate) accessory_type_text: String,
+    pub(crate) image_seq_dir_text: String,
+    pub(crate) export_frame_idx_text: String,
 
     // 即時進度、系統資源監控、更新檢查與背景任務
     pub(crate) progress: Option<ProgressUpdate>,
@@ -109,6 +116,28 @@ impl InsvStitchApp {
             .as_ref()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default();
+        let log_file_text = config
+            .default_preset
+            .log_file
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let accessory_type_text = config
+            .default_preset
+            .camera_accessory_type
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let image_seq_dir_text = config
+            .default_preset
+            .image_sequence_dir
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let export_frame_idx_text = config
+            .default_preset
+            .export_frame_index
+            .clone()
+            .unwrap_or_default();
 
         Self {
             active_tab: ActiveTab::Stitch,
@@ -129,9 +158,14 @@ impl InsvStitchApp {
             merge_force_sdr: false,
             merge_prefer_gpu: true,
             merge_dry_run: false,
+            merge_timeline_entries: Vec::new(),
             output_size_text,
             bitrate_text,
             spatial_media_text,
+            log_file_text,
+            accessory_type_text,
+            image_seq_dir_text,
+            export_frame_idx_text,
             progress: None,
             task_started_at: None,
             last_task_summary: None,
@@ -471,7 +505,10 @@ impl eframe::App for InsvStitchApp {
         egui::TopBottomPanel::top("top_nav").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.heading("insv-stitch 360° 工作台");
+                ui.heading(format!(
+                    "insv-stitch 360° 工作台 v{}",
+                    env!("CARGO_PKG_VERSION")
+                ));
                 ui.separator();
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Stitch, "🎬 拼接轉檔");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Merge, "🎞️ 時間軸合併");
@@ -513,6 +550,8 @@ impl eframe::App for InsvStitchApp {
                                 ui.colored_label(egui::Color32::from_rgb(220, 170, 90), err);
                             }
                         } else {
+                            ui.separator();
+                            ui.label(format!("目前版本：v{}", env!("CARGO_PKG_VERSION")));
                             ui.label("正在背景檢查更新...");
                         }
                     });
@@ -577,7 +616,7 @@ pub fn run_gui() -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        "insv-stitch 360° 工作台",
+        &format!("insv-stitch 360° 工作台 v{}", env!("CARGO_PKG_VERSION")),
         options,
         Box::new(|cc| Ok(Box::new(InsvStitchApp::new(cc)))),
     )

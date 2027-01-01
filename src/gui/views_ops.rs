@@ -409,6 +409,11 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             .clicked()
         {
             let cfg = app.config.clone();
+            let custom_items = if app.merge_timeline_entries.is_empty() {
+                None
+            } else {
+                Some(app.merge_timeline_entries.clone())
+            };
             let options = MergeOptions {
                 input_dir: PathBuf::from(app.merge_input_dir.trim()),
                 output_path: PathBuf::from(app.merge_output_path.trim()),
@@ -417,6 +422,7 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
                 force_sdr: app.merge_force_sdr,
                 prefer_gpu: app.merge_prefer_gpu,
                 dry_run: app.merge_dry_run,
+                custom_items,
             };
             app.spawn_task("時間軸合併", move |tx, pause| {
                 let tx_log = tx.clone();
@@ -446,6 +452,8 @@ pub(crate) fn show_merge_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             });
         }
     });
+
+    super::views_advanced::show_timeline_editor(app, ui);
 }
 
 pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
@@ -767,6 +775,8 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
         });
     });
 
+    super::views_advanced::show_advanced_settings_sections(app, ui);
+
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if ui
@@ -780,6 +790,14 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             }
             app.config.spatial_media_path =
                 non_empty_opt(&app.spatial_media_text).map(PathBuf::from);
+            app.config.default_preset.log_file =
+                non_empty_opt(&app.log_file_text).map(PathBuf::from);
+            app.config.default_preset.camera_accessory_type =
+                non_empty_opt(&app.accessory_type_text).and_then(|s| s.parse::<i32>().ok());
+            app.config.default_preset.image_sequence_dir =
+                non_empty_opt(&app.image_seq_dir_text).map(PathBuf::from);
+            app.config.default_preset.export_frame_index =
+                non_empty_opt(&app.export_frame_idx_text);
             match app.config.save(&app.config_path) {
                 Ok(()) => app
                     .logs
@@ -796,6 +814,10 @@ pub(crate) fn show_settings_tab(app: &mut InsvStitchApp, ui: &mut egui::Ui) {
             app.output_size_text.clear();
             app.bitrate_text = "0".to_string();
             app.spatial_media_text.clear();
+            app.log_file_text.clear();
+            app.accessory_type_text.clear();
+            app.image_seq_dir_text.clear();
+            app.export_frame_idx_text.clear();
             app.logs
                 .push("ℹ️ 已還原為預設設定（尚未寫入檔案）。".to_string());
         }

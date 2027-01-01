@@ -69,11 +69,12 @@ pub fn run() -> Result<(), String> {
             Ok(())
         }
         "stitch" => {
-            let cfg = AppConfig::load_or_default(&config_path)?;
+            let mut cfg = AppConfig::load_or_default(&config_path)?;
             let dry_run = rest.iter().any(|a| a == "--dry-run");
             let inputs = find_all_flag_values(rest, "--input");
             let from = find_flag_value(rest, "--from");
             let to = find_flag_value(rest, "--to");
+            apply_stitch_cli_overrides(&mut cfg, rest);
             let sources = resolve_sources(inputs, from, to)?;
             if sources.is_empty() {
                 println!("ℹ️ 找不到符合條件的 .insv / .insp 素材。");
@@ -104,6 +105,7 @@ pub fn run() -> Result<(), String> {
                 force_sdr,
                 prefer_gpu,
                 dry_run,
+                custom_items: None,
             };
             let report = run_timeline_merge(&cfg, &options, |msg| println!("{msg}"))?;
             let spherical_label = match report.has_spherical_metadata {
@@ -127,6 +129,49 @@ pub fn run() -> Result<(), String> {
             Ok(())
         }
         other => Err(format!("未知的子指令：{other}（使用 `insv-stitch help` 查看說明）")),
+    }
+}
+
+fn apply_stitch_cli_overrides(cfg: &mut AppConfig, rest: &[String]) {
+    let p = &mut cfg.default_preset;
+    if rest.iter().any(|a| a == "--debug") {
+        p.enable_debug_log = true;
+    }
+    if let Some(level) = find_flag_value(rest, "--log-level") {
+        p.log_level = Some(level.to_string());
+    }
+    if let Some(log_file) = find_flag_value(rest, "--log-file") {
+        p.log_file = Some(PathBuf::from(log_file));
+    }
+    if rest.iter().any(|a| a == "--colorplus") {
+        p.enable_colorplus = true;
+    }
+    if rest.iter().any(|a| a == "--coolingshell") {
+        p.enable_coolingshell = true;
+    }
+    if let Some(acc) = find_flag_value(rest, "--accessory-type").and_then(|s| s.parse::<i32>().ok()) {
+        p.camera_accessory_type = Some(acc);
+    }
+    if rest.iter().any(|a| a == "--disable-cuda") {
+        p.disable_cuda = true;
+    }
+    if rest.iter().any(|a| a == "--soft-encode") {
+        p.enable_soft_encode = true;
+    }
+    if rest.iter().any(|a| a == "--soft-decode") {
+        p.enable_soft_decode = true;
+    }
+    if let Some(accel) = find_flag_value(rest, "--accel") {
+        p.image_processing_accel = accel.to_string();
+    }
+    if let Some(img_type) = find_flag_value(rest, "--image-type") {
+        p.image_type = img_type.to_string();
+    }
+    if let Some(seq_dir) = find_flag_value(rest, "--image-sequence-dir") {
+        p.image_sequence_dir = Some(PathBuf::from(seq_dir));
+    }
+    if let Some(frame_idx) = find_flag_value(rest, "--export-frame-index") {
+        p.export_frame_index = Some(frame_idx.to_string());
     }
 }
 
@@ -221,6 +266,15 @@ pub fn collect_doctor_lines(cfg: &AppConfig) -> Vec<String> {
                     if caps.supports_image_processing_accel { "✅ 支援 auto" } else { "ℹ️ 未列出" },
                 ));
                 lines.push(format!(
+                    "  - SDK 進階功能: 除錯日誌={}｜ColorPlus={}｜散熱殼={}｜配件補償={}｜影格序列={}｜進階調色={}",
+                    if caps.supports_debug_flags { "✅" } else { "ℹ️" },
+                    if caps.supports_colorplus { "✅" } else { "ℹ️" },
+                    if caps.supports_coolingshell { "✅" } else { "ℹ️" },
+                    if caps.supports_accessory_type { "✅" } else { "ℹ️" },
+                    if caps.supports_image_sequence { "✅" } else { "ℹ️" },
+                    if caps.supports_color_grading { "✅" } else { "ℹ️" },
+                ));
+                lines.push(format!(
                     "  - SDK HDR 旗標: {}",
                     caps.hdr_flag
                         .as_deref()
@@ -283,7 +337,10 @@ fn run_doctor(cfg: &AppConfig) -> Result<(), String> {
 }
 
 fn print_usage() {
-    println!("insv-stitch 0.1.0 — Insta360 自動拼接單一 MP4 工具");
+    println!(
+        "insv-stitch {} — Insta360 自動拼接單一 MP4 工具",
+        env!("CARGO_PKG_VERSION")
+    );
     println!();
     println!("用法：");
     #[cfg(feature = "gui")]
@@ -292,6 +349,10 @@ fn print_usage() {
     println!("  insv-stitch doctor [--config config.json]        檢查 SDK、ffprobe 與暫存路徑");
     println!("  insv-stitch scan [--input <路徑>...] [--from <時間>] [--to <時間>]");
     println!("  insv-stitch stitch [--input <路徑>...] [--from <時間>] [--to <時間>] [--dry-run]");
+    println!("                     [--debug] [--log-level <級別>] [--log-file <路徑>]");
+    println!("                     [--colorplus] [--coolingshell] [--accessory-type <N>]");
+    println!("                     [--disable-cuda] [--soft-encode] [--soft-decode] [--accel auto|cpu]");
+    println!("                     [--image-type jpg|png] [--image-sequence-dir <目錄>] [--export-frame-index <區間>]");
     println!("  insv-stitch merge [--input <目錄>] [--output <merged.mp4>] [--include-photos] [--photo-duration <秒>] [--force-sdr] [--cpu-only] [--dry-run]");
     println!("  insv-stitch clean-tmp [--config config.json]     清理孤兒暫存資料夾");
 }

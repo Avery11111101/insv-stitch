@@ -230,6 +230,28 @@ pub fn detect_video_encoder_with_probe(
     }
 }
 
+/// 檢查 `ffmpeg -filters` 輸出文字是否同時包含 `zscale` 與 `tonemap` 濾鏡。
+pub fn parse_tonemap_support(filters_text: &str) -> bool {
+    let has_zscale = filters_text
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some("zscale"));
+    let has_tonemap = filters_text
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some("tonemap"));
+    has_zscale && has_tonemap
+}
+
+/// 偵測本機 `ffmpeg` 是否支援 `zscale` + `tonemap` 精準 HDR→SDR 色彩映射濾鏡。
+pub fn detect_tonemap_support(ffmpeg_bin: &Path) -> bool {
+    let output = command_no_window(ffmpeg_bin)
+        .args(["-hide_banner", "-filters"])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => parse_tonemap_support(&decode_output(&out.stdout)),
+        _ => false,
+    }
+}
+
 /// 相容舊呼叫介面：直接回傳選中的 `EncoderKind`。
 #[allow(dead_code)]
 pub fn detect_video_encoder(ffmpeg_bin: &str, prefer_hevc: bool, prefer_gpu: bool) -> EncoderKind {
@@ -258,5 +280,16 @@ mod tests {
         let cpu = encoder_tuning_args(EncoderKind::Libx265);
         assert!(cpu.contains(&"-threads".to_string()));
         assert!(cpu.contains(&"0".to_string()));
+    }
+
+    #[test]
+    fn parses_tonemap_and_zscale_filter_support() {
+        let supported = "\
+ ... zscale            V->V       Apply resizing, colorspace and bit depth conversion.\n\
+ ... tonemap           V->V       Conversion to/from different dynamic ranges.\n";
+        assert!(parse_tonemap_support(supported));
+
+        let missing_zscale = " ... tonemap           V->V       Conversion.\n";
+        assert!(!parse_tonemap_support(missing_zscale));
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "insv-stitch"
-version = "0.1.0"
+version = "0.4.0"
 edition = "2021"
 description = "以 Rust 搭配 Insta360 MediaSDK 的零額外複製自動拼接工具（SD 卡直讀 + 純 ASCII 暫存 + 同碟 rename）"
 license = "GPL-3.0"

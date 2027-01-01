@@ -131,7 +131,7 @@ cargo run -- clean-tmp
 - `src/metadata.rs`：`ExifTool` 相機 EXIF / `XMP-GPano` 補寫與 `google/spatial-media` YouTube 360° 球面標籤注入
 - `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查與照片插播轉段
 - `src/merge_encoder.rs`：FFmpeg GPU 編碼器實際可用性探測（VideoToolbox / NVENC / AMF / QSV）、硬體解碼（`-hwaccel`）與速度／畫質調校參數
-- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）、`updater.rs`（GitHub 正式版／預發佈版自動檢查與手動更新入口）與 `tooltips.rs`（全功能懸停說明）
+- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`views_advanced.rs`（進階 SDK 設定、11 項調色滑桿與時間軸微調編輯器）、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）、`updater.rs`（GitHub 正式版／預發佈版自動檢查與手動更新入口）與 `tooltips.rs`（全功能懸停說明）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄（含暫停待續傳標記 `mark_pending`）
 - `src/pipeline.rs`：四層轉檔管線編排（支援即時進度回報與中途暫停／續傳）
 - `src/process_util.rs`：統一封裝外部子行程呼叫（Windows 套用 `CREATE_NO_WINDOW` 消除閃爍黑框）
@@ -157,34 +157,13 @@ cargo run -- clean-tmp
 - [x] **跨規格影片統一轉碼（GPU 優先 / CPU 回退）**：自動偵測 `videotoolbox` / `nvenc` / `amf` / `qsv`，無可用 GPU 時自動回退 `libx265` / `libx264`。
 - [x] **照片依時間順序插播至影片（可選）**：支援 `--include-photos` 與 `--photo-duration`，將 360° 照片轉為含靜音立體聲軌的影片片段並依時間穿插合併。
 - [x] **GitHub Actions 雙版本跨平台自動發佈**：每次發佈同步產出 4 個壓縮包（Windows / macOS 各別提供「純 CLI 版」與「GUI+CLI 版」）。
+- [x] **v0.4.0 進階整合總更新**：一次整合即時串流 MediaSDK／FFmpeg 日誌、除錯日誌（`--debug` / `--log_level` / `--log_file`）、畫質增強與配件補償（`-enable_colorplus` / `-enable_coolingshell` / `-camera_accessory_type`）、硬體加速手動切換（`-disable_cuda` / 軟編解碼 / `image_processing_accel`）、PNG 無損照片與影格序列匯出、11 項進階調色參數（含 GUI 滑桿與歸零）、HDR→SDR `zscale`/`tonemap` 偵測與自動回退，以及 GUI 時間軸排序／剔除／單張照片停留秒數微調。
 
-### 規劃中版本與功能
-- [ ] **v0.3.x：GUI 實機體驗調校**
-  - 依實測回饋微調視窗排版與即時轉檔進度顯示（含逐行即時串流 SDK 與 FFmpeg 日誌）。
-- [ ] **v0.4.0：除錯與日誌診斷（最優先）**
-  - 整合 `--debug`、`--log_level`（`verbose | info | warning | error | fatal`）與 `--log_file [file]`。
-  - 協助確認 MediaSDK 內部 CUDA / NVENC / NVDEC 是否確實啟用，或是否靜默回退 CPU。
-- [ ] **v0.5.0：畫質增強與配件補償**
-  - 整合 `-enable_colorplus`（ColorPlus 色彩增強）。
-  - 整合 `-enable_coolingshell`（散熱殼偵測矯正）。
-  - 整合 `-camera_accessory_type`（保護鏡／潛水殼等鏡頭配件類型補償，對應 SDK `common.h`）。
-- [ ] **v0.6.0：硬體加速手動切換（容錯用）**
-  - 開放 `-disable_cuda`（手動停用 CUDA）。
-  - 開放 `-enable_soft_encode` / `-enable_soft_decode`（強制改用 CPU 軟編碼／軟解碼）。
-  - 開放 `-image_processing_accel cpu`（手動由 `auto` 切回 `cpu`）。
-- [ ] **v0.7.0：輸出格式與影格序列**
-  - 支援 `-image_type png`（無損照片輸出）。
-  - 整合 `-image_sequence_dir` 與 `-export_frame_index`（依影格區間／間隔匯出圖片序列，例如 `20-50-30`）。
-- [ ] **v0.8.0：進階調色參數（11 項）**
-  - 光影類（`-100` ~ `100`）：`-exposure`、`-highlights`、`-shadows`、`-contrast`、`-brightness`、`-blackpoint`。
-  - 色彩類（`-100` ~ `100`）：`-saturation`、`-vibrance`、`-warmth`、`-tint`。
-  - 細節類（`0` ~ `100`）：`-definition`。
-- [ ] **v0.9.0：畫質與色彩進階校驗**
+### 規劃中版本與功能（需實機驗證）
+- [ ] **實機畫質與體驗驗證**
   - 完成 `optflow` / `aistitch` / `-enable_stitchfusion` 接縫與畫質對比實測。
-  - 針對 HDR 轉 SDR 導入更精準的色彩映射（`zscale` / `tonemap` 可選濾鏡偵測與自動回退）。
   - 於 macOS M 系列實機驗證 `-enable_10bit` 與 Dolby Vision 匯出旗標。
-- [ ] **v0.10.0：批次排程與時間軸微調**
-  - 支援 GUI 拖曳調整時間軸順序、單張照片個別停留秒數與片段剔除。
+  - 依實測回饋持續微調 GUI 版面與拖曳互動細節。
 
 ## 更新日誌
 

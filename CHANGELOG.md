@@ -2,6 +2,18 @@
 
 本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
 
+## v0.4.0（開發中）
+- **即時日誌串流**：`src/sdk.rs` 新增 `run_sdk_stitch_streaming`、`src/merge.rs` 新增 `run_ffmpeg_streaming`，轉檔時逐行即時串流 MediaSDK 與 FFmpeg 輸出至 CLI / GUI 處理紀錄。
+- **除錯與日誌診斷**：支援 `--debug`、`--log_level`（`verbose | info | warning | error | fatal`）與 `--log_file`，可確認 CUDA / NVENC / NVDEC 是否正常啟用；`doctor` 同步回報各項進階旗標支援狀態。
+- **畫質增強與配件補償**：支援 `-enable_colorplus`（ColorPlus 色彩增強）、`-enable_coolingshell`（散熱殼偵測矯正）與 `-camera_accessory_type`（保護鏡／潛水殼代碼）。
+- **硬體加速手動切換（容錯用）**：開放 `-disable_cuda`、`-enable_soft_encode`、`-enable_soft_decode` 與 `-image_processing_accel auto|cpu`。
+- **輸出格式與影格序列**：`OutputFormat` 新增 `Png`（`-image_type png` 無損照片輸出）；支援 `-image_sequence_dir` 與 `-export_frame_index` 匯出圖片序列。
+- **進階調色參數（11 項）**：`src/config.rs` 新增 `ColorGradingParams`（光影 6 項、色彩 4 項、細節 1 項），僅傳遞非 0 值並自動 clamp 至合法範圍。
+- **HDR→SDR 精準色彩映射**：`src/merge_encoder.rs` 新增 `detect_tonemap_support` 偵測 FFmpeg `zscale` + `tonemap` 濾鏡，支援時啟用 Hable tonemap，不支援時自動回退 BT.709 轉換。
+- **時間軸微調編輯器**：新增 `src/gui/views_advanced.rs`，GUI 時間軸合併支援載入清單、上移／下移調整順序、剔除特定片段與單張照片個別停留秒數覆寫；設定頁同步加入所有進階選項與 11 項調色滑桿。
+- `Cargo.toml` 與 CLI 說明版號遞增為 `0.4.0`。
+- 新增 7 項單元測試（共 29 passed, 0 failed, 0 warnings）。
+
 ## v0.3.0（開發中）
 - 修正 Windows 與 macOS 跨平台編譯的 8 則 Rust 警告（`float_literal_f32_fallback`、`dead_code` 與非 Windows 平台 `unused_mut`），保持建置輸出乾淨。
 - 新增任務中途「⏸ 暫停／續傳」功能：`src/pipeline.rs` 新增 `run_batch_with_control` / `BatchOutcome`、`src/merge.rs` 新增 `run_timeline_merge_with_control` / `MergeOutcome`、`src/state.rs` 新增 `mark_pending`。暫停時保留已完成檔案並將剩餘未處理項目寫入 `state.json`，下次執行自動跳過已完成項目繼續轉檔。

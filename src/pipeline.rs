@@ -5,13 +5,17 @@
 //! 3. 中繼資料與驗證層：複製相機資訊（型號、光圈、建立時間等）、照片寫入 `GPano`、影片透過 `google/spatial-media` 注入球面標籤，並以 `ffprobe` 驗證。
 //! 4. 回寫清理層：同磁碟機 `rename` 移回中文專案目錄，離開作用域自動清理 `job_*`。
 
-use crate::config::{estimate_output_bytes, target_format_for_source, AppConfig, OutputFormat, StitchPreset};
+use crate::config::{
+    estimate_output_bytes, target_format_for_source_with_preset, AppConfig, OutputFormat,
+    StitchPreset,
+};
 use crate::metadata::{
     inject_video_spatial_media, parse_size_pair, sync_photo_metadata, sync_video_camera_metadata,
 };
 use crate::probe::{probe_source_media, verify_output_media};
 use crate::sdk::{
-    build_sdk_args, probe_sdk_capabilities, run_sdk_stitch, validate_sdk_command, SdkCapabilities,
+    build_sdk_args, probe_sdk_capabilities, run_sdk_stitch_streaming, validate_sdk_command,
+    SdkCapabilities,
 };
 use crate::staging::{
     clean_orphan_jobs, commit_output_file, get_free_space_bytes, new_job_id, prepare_input_path,
@@ -139,7 +143,7 @@ where
             for rest in &sources[idx..] {
                 let r_key = rest.to_string_lossy().into_owned();
                 if !state.is_completed(&r_key) {
-                    let r_fmt = target_format_for_source(rest, &preset.output_format);
+                    let r_fmt = target_format_for_source_with_preset(rest, preset);
                     let r_out = build_final_output_path(&config.output_dir, rest, &r_fmt);
                     state.mark_pending(&r_key, &r_out);
                     remaining += 1;
@@ -174,7 +178,7 @@ where
             continue;
         }
 
-        let target_format = target_format_for_source(source, &preset.output_format);
+        let target_format = target_format_for_source_with_preset(source, preset);
         let final_output = build_final_output_path(&config.output_dir, source, &target_format);
         on_log(&format!("▶️ [{}/{}] 處理：{}", idx + 1, total, source.display()));
         on_progress(ProgressUpdate {
@@ -340,11 +344,13 @@ fn process_single_file<FLog: FnMut(&str)>(
     } else {
         raw_args
     };
-    run_sdk_stitch(config, &effective_args)?;
+    run_sdk_stitch_streaming(config, &effective_args, |line| {
+        on_log(&format!("   [SDK] {line}"));
+    })?;
 
     if preset.preserve_camera_metadata {
         match target_format {
-            OutputFormat::Jpg => {
+            OutputFormat::Jpg | OutputFormat::Png => {
                 let pano_size = resolved_output_size
                     .or(preset.output_size.as_deref())
                     .and_then(parse_size_pair);

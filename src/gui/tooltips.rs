@@ -133,3 +133,35 @@ pub(crate) const TIP_SAVE_CONFIG: &str =
     "將目前所有路徑與轉檔預設寫入 config.json，下次開啟程式會自動載入。";
 pub(crate) const TIP_RESET_CONFIG: &str =
     "將畫面上的所有設定欄位還原為程式預設值（尚未寫入 config.json，需再按儲存才會生效）。";
+
+// === v0.4.0 ~ v0.8.0 進階 SDK 設定 ===
+pub(crate) const TIP_DEBUG_LOG: &str =
+    "啟用 MediaSDK 的 --debug 詳細診斷輸出，方便排查 CUDA / NVENC 是否正常啟用。";
+pub(crate) const TIP_LOG_LEVEL: &str =
+    "指定 MediaSDK 輸出日誌的詳細程度：verbose、info、warning、error 或 fatal。";
+pub(crate) const TIP_LOG_FILE: &str =
+    "選填：將 MediaSDK 內部除錯日誌另外寫入指定檔案路徑。";
+pub(crate) const TIP_COLORPLUS: &str =
+    "啟用 ColorPlus 色彩增強，提升藍天、植被與陰影處的色彩層次。";
+pub(crate) const TIP_COOLINGSHELL: &str =
+    "啟用散熱殼偵測與邊緣幾何矯正（拍攝時有安裝散熱保護殼建議開啟）。";
+pub(crate) const TIP_ACCESSORY_TYPE: &str =
+    "選填：指定保護鏡或潛水殼等鏡頭配件代碼（對應 MediaSDK common.h 的 -camera_accessory_type）。";
+pub(crate) const TIP_DISABLE_CUDA: &str =
+    "手動停用 CUDA 加速（僅在顯卡驅動異常或除錯對比時開啟）。";
+pub(crate) const TIP_SOFT_ENCODE: &str =
+    "強制使用 CPU 軟體編碼（-enable_soft_encode），轉檔較慢但可避開硬體編碼問題。";
+pub(crate) const TIP_SOFT_DECODE: &str =
+    "強制使用 CPU 軟體解碼（-enable_soft_decode），遇個別素材硬解異常時可開啟容錯。";
+pub(crate) const TIP_ACCEL_MODE: &str =
+    "影像處理加速模式：auto 為自動使用硬體加速（建議），cpu 為強制改用 CPU 計算。";
+pub(crate) const TIP_IMAGE_TYPE: &str =
+    "靜態全景照片（.insp）的輸出格式：JPG 體積小相容性高，PNG 為無損畫質。";
+pub(crate) const TIP_IMAGE_SEQ_DIR: &str =
+    "選填：影格序列匯出資料夾（-image_sequence_dir），留空代表不匯出圖片序列。";
+pub(crate) const TIP_EXPORT_FRAME_INDEX: &str =
+    "選填：匯出影格區間與間隔（-export_frame_index），例如 20-50-30。";
+pub(crate) const TIP_COLOR_GRADING: &str =
+    "進階調色參數：保持 0 代表不調整且不會傳入 MediaSDK CLI；調整後僅傳遞非 0 項目。";
+pub(crate) const TIP_TIMELINE_EDITOR: &str =
+    "載入資料夾素材後可自由調整合併順序（上移／下移或拖曳）、剔除特定片段，以及個別設定每張照片停留秒數。";
