@@ -130,7 +130,7 @@ cargo run -- clean-tmp
 - `src/probe.rs`：`ffprobe` 來源解析度、幀率、編碼、色彩空間自動探測、2:1 換算與 360° 球面中繼資料檢測
 - `src/metadata.rs`：`ExifTool` 相機 EXIF / `XMP-GPano` 補寫與 `google/spatial-media` YouTube 360° 球面標籤注入
 - `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查、GPU/CPU 編碼器偵測與照片插播轉段
-- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放）
+- `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`dialog.rs`（原生資料夾／檔案瀏覽對話框）與 `tooltips.rs`（全功能懸停說明）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄
 - `src/pipeline.rs`：四層轉檔管線編排
 - `src/encoding.rs`：UTF-8 / Windows CP950（Big5）安全解碼
@@ -143,7 +143,8 @@ cargo run -- clean-tmp
 
 ### 已完成版本與功能
 - [x] **CLI 版（Windows x64 & macOS Apple Silicon arm64）**：單檔 `.insv` → `.mp4`、`.insp` → `.jpg` 一對一拼接、中繼資料補寫、360° 球面標籤與 HDR/10-bit 旗標驗證。
-- [x] **GUI 桌面版（Windows & macOS，可選 `--features gui`）**：極簡平面視窗介面（無陰影、無圓角、隨視窗自由縮放），整合環境健檢、掃描轉檔、時間軸合併與設定；且 GUI 版執行檔同時保留完整 CLI 子指令。
+- [x] **GUI 桌面版（Windows & macOS，可選 `--features gui`）**：極簡平面視窗介面（無陰影、無圓角、隨視窗自由縮放），整合環境健檢、掃描轉檔、時間軸合併與設定；Windows Release 雙擊啟動時自動隱藏終端機視窗，帶 CLI 參數呼叫時仍可附加父層終端機輸出。
+- [x] **GUI 原生資料夾／檔案瀏覽與全功能懸停說明**：來源與所有路徑欄位皆提供原生「瀏覽...」按鈕，並為拼接演算法（優缺點與適用情境）、MediaSDK 取得與解壓後常見位置（如 `bin/MediaSDKTest.exe`、`bin/models`）、HDR 模式及全部功能核取方塊加上滑鼠懸停說明。
 - [x] **多檔時間軸合成單一 YouTube 360° MP4**：新增 `merge` 子指令與 GUI 頁籤，依拍攝時間排序合併並確保 360° 球面標籤完整。
 - [x] **HDR / SDR 混剪色彩一致性處理**：自動偵測 HDR 與 SDR 混剪並提示轉換，支援 `--force-sdr` 統一輸出為 SDR（BT.709 / `yuv420p`）。
 - [x] **跨規格影片統一轉碼（GPU 優先 / CPU 回退）**：自動偵測 `videotoolbox` / `nvenc` / `amf` / `qsv`，無可用 GPU 時自動回退 `libx265` / `libx264`。
@@ -151,9 +152,8 @@ cargo run -- clean-tmp
 - [x] **GitHub Actions 雙版本跨平台自動發佈**：每次發佈同步產出 4 個壓縮包（Windows / macOS 各別提供「純 CLI 版」與「GUI+CLI 版」）。
 
 ### 規劃中版本與功能
-- [ ] **v0.3.x：GUI 實機體驗調校與原生檔案選擇器**
+- [ ] **v0.3.x：GUI 實機體驗調校**
   - 依實測回饋微調視窗排版與即時轉檔進度顯示（含逐行即時串流 SDK 與 FFmpeg 日誌）。
-  - 評估整合原生資料夾／檔案瀏覽對話框，取代手動貼上路徑。
 - [ ] **v0.4.0：畫質與色彩進階校驗**
   - 完成 `optflow` / `aistitch` / `-enable_stitchfusion` 接縫與畫質對比實測。
   - 針對 HDR 轉 SDR 導入更精準的色彩映射（`zscale` / `tonemap` 可選濾鏡偵測與自動回退）。
@@ -164,6 +164,9 @@ cargo run -- clean-tmp
 ## 更新日誌
 
 ### v0.3.0（開發中）
+- GUI Windows Release 版預設隱藏啟動時的終端機視窗（`windows_subsystem = "windows"`），並在從終端機帶參數執行 CLI 子指令時自動透過 `AttachConsole` 附加父層終端機。
+- 新增 `src/gui/dialog.rs`：零外部依賴的原生資料夾／檔案瀏覽對話框（Windows PowerShell `CREATE_NO_WINDOW`、macOS `osascript`、Linux `zenity`），並於掃描、時間軸合併與設定頁所有路徑欄位加上瀏覽按鈕。
+- 新增 `src/gui/tooltips.rs`：為所有欄位、按鈕、四種拼接演算法優缺點、HDR 模式、MediaSDK 申請與解壓常見位置（`bin/MediaSDKTest.exe`、`bin/models`）及全部轉檔功能加入滑鼠懸停說明。
 - 新增 `src/merge.rs` 與 `merge` 子指令：支援依拍攝時間合併多段 `.mp4`、HDR/SDR 混剪偵測與 `--force-sdr` 統一轉 SDR、GPU 優先 / CPU 回退轉碼，以及可選照片插播（`--include-photos` / `--photo-duration`）。
 - 新增可選 `--features gui` 之 `eframe` / `egui` 極簡平面桌面介面（無陰影、無圓角、隨視窗縮放），內含環境健檢、掃描轉檔、時間軸合併、設定四大頁籤與即時執行日誌，並完整保留 CLI 子指令。
 - 更新 `.github/workflows/release.yml`：同步編譯並發佈 Windows x64 與 macOS arm64 的「純 CLI 版」與「GUI+CLI 版」共 4 個壓縮包。
