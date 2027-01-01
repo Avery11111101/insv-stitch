@@ -97,15 +97,66 @@ pub fn sync_photo_metadata(
     Ok(())
 }
 
-/// 為全景 `.mp4` 從原始 `.insv` 複製建立時間與可用相機標籤（須在 spatial-media 注入前執行）。
+/// 從 `.insv` Insta360 trailer 萃取出來的相機資訊。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TrailerCameraInfo {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub firmware: Option<String>,
+}
+
+/// 透過 `ExifTool -ee` 解析 `.insv` 的 Insta360 trailer 相機資訊（不擷取序號以保護隱私）。
+pub fn read_insv_trailer_info(exiftool_bin: &str, source_insv: &Path) -> Option<TrailerCameraInfo> {
+    let exiftool = resolve_tool_path(exiftool_bin);
+    let output = Command::new(&exiftool)
+        .args(["-ee", "-j", "-Model", "-Firmware"])
+        .arg(source_insv)
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let raw = decode_output(&output.stdout);
+    let items: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    let first = items.as_array()?.first()?;
+    let model = first
+        .get("Model")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let firmware = first
+        .get("Firmware")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    let make = model
+        .as_deref()
+        .filter(|m| m.to_ascii_lowercase().contains("insta360"))
+        .map(|_| "Arashi Vision".to_string());
+
+    if make.is_none() && model.is_none() && firmware.is_none() {
+        return None;
+    }
+    Some(TrailerCameraInfo {
+        make,
+        model,
+        firmware,
+    })
+}
+
+/// 為全景 `.mp4` 從原始 `.insv` 複製建立時間與 Insta360 trailer 相機標籤（須在 spatial-media 注入前執行）。
 pub fn sync_video_camera_metadata(
     exiftool_bin: &str,
     source_insv: &Path,
     output_mp4: &Path,
 ) -> Result<(), String> {
     let exiftool = resolve_tool_path(exiftool_bin);
-    let output = Command::new(&exiftool)
-        .args(["-overwrite_original", "-TagsFromFile"])
+    let trailer = read_insv_trailer_info(exiftool_bin, source_insv);
+
+    let mut cmd = Command::new(&exiftool);
+    cmd.args(["-overwrite_original", "-TagsFromFile"])
         .arg(source_insv)
         .args([
             "-QuickTime:CreateDate",
@@ -114,15 +165,24 @@ pub fn sync_video_camera_metadata(
             "-QuickTime:TrackModifyDate",
             "-QuickTime:MediaCreateDate",
             "-QuickTime:MediaModifyDate",
-            "-Keys:Make",
-            "-Keys:Model",
-            "-Keys:CreationDate",
-            "-EXIF:Make",
-            "-EXIF:Model",
-            "-EXIF:FNumber",
             "-EXIF:GPS*",
-        ])
-        .arg(output_mp4)
+        ]);
+
+    if let Some(ref info) = trailer {
+        if let Some(ref make) = info.make {
+            cmd.arg(format!("-Keys:Make={make}"));
+        }
+        if let Some(ref model) = info.model {
+            cmd.arg(format!("-Keys:Model={model}"));
+        }
+        if let Some(ref fw) = info.firmware {
+            cmd.arg(format!("-Keys:Software={fw}"));
+        }
+    }
+
+    cmd.arg(output_mp4);
+
+    let output = cmd
         .output()
         .map_err(|e| format!("啟動 ExifTool 失敗：{e}"))?;
 
