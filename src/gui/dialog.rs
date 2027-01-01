@@ -38,14 +38,17 @@ pub(crate) enum PickerKind {
     OpenFile {
         title: &'static str,
         /// WinForms 篩選器格式，例如 `"執行檔 (*.exe)|*.exe|所有檔案 (*.*)|*.*"`。
+        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
         win_filter: &'static str,
     },
     OpenFiles {
         title: &'static str,
+        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
         win_filter: &'static str,
     },
     SaveFile {
         title: &'static str,
+        #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
         win_filter: &'static str,
         default_name: &'static str,
     },

@@ -1018,13 +1018,28 @@ mod tests {
 
     #[test]
     fn concat_list_escapes_paths_properly() {
+        #[cfg(windows)]
+        let (raw_seg, raw_quote, expected_seg, expected_quote) = (
+            r"C:\tmp\seg_0000.mp4",
+            "C:/tmp/it's_clip.mp4",
+            "file 'C:/tmp/seg_0000.mp4'",
+            "file 'C:/tmp/it'\\''s_clip.mp4'",
+        );
+        #[cfg(not(windows))]
+        let (raw_seg, raw_quote, expected_seg, expected_quote) = (
+            "/tmp/seg_0000.mp4",
+            "/tmp/it's_clip.mp4",
+            "file '/tmp/seg_0000.mp4'",
+            "file '/tmp/it'\\''s_clip.mp4'",
+        );
+
         let list = build_concat_list_content(&[
-            PathBuf::from(r"C:\tmp\seg_0000.mp4"),
-            PathBuf::from("C:/tmp/it's_clip.mp4"),
+            PathBuf::from(raw_seg),
+            PathBuf::from(raw_quote),
             PathBuf::from("output/VID_20270101_123552_00_022.mp4"),
         ]);
-        assert!(list.contains("file 'C:/tmp/seg_0000.mp4'"));
-        assert!(list.contains("file 'C:/tmp/it'\\''s_clip.mp4'"));
+        assert!(list.contains(expected_seg));
+        assert!(list.contains(expected_quote));
         assert!(!list.contains("file 'output/VID_20270101_123552_00_022.mp4'"));
         assert!(!list.contains(r"\\?\"));
         assert!(list.contains("output/VID_20270101_123552_00_022.mp4'"));
