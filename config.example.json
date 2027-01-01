@@ -1,10 +1,10 @@
 {
-  "sdk_exe_path": "C:/Tools/Insta360MediaSDK/MediaSDKTest.exe",
-  "model_root_dir": "C:/Tools/Insta360MediaSDK/models",
+  "sdk_exe_path": "C:/Users/<USERNAME>/Documents/MediaSDK-3.2.0-win64/bin/MediaSDKTest.exe",
+  "model_root_dir": "C:/Users/<USERNAME>/Documents/MediaSDK-3.2.0-win64/bin/models",
   "ffprobe_path": "ffprobe",
   "ffmpeg_path": "ffmpeg",
-  "temp_root_dir": "D:/insv_stitch_tmp",
-  "output_dir": "D:/專案輸出/Insta360",
+  "temp_root_dir": "C:/Users/<USERNAME>/AppData/Local/insv-stitch/tmp",
+  "output_dir": "output",
   "state_file_path": "state.json",
   "min_free_space_bytes": 10737418240,
   "default_preset": {
