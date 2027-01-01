@@ -3,6 +3,9 @@ use std::process::ExitCode;
 mod cli;
 mod config;
 mod encoding;
+#[cfg(feature = "gui")]
+mod gui;
+mod merge;
 mod metadata;
 mod pipeline;
 mod probe;

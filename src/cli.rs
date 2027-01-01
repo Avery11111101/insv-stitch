@@ -1,6 +1,7 @@
 //! 命令列介面解析與子指令分派。
 
 use crate::config::AppConfig;
+use crate::merge::{run_timeline_merge, MergeOptions};
 use crate::metadata::{check_exiftool_available, resolve_spatial_media_script};
 use crate::pipeline::run_batch;
 use crate::probe::check_ffprobe_available;
@@ -12,7 +13,18 @@ use std::path::PathBuf;
 
 pub fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() || matches!(args[0].as_str(), "help" | "-h" | "--help") {
+    if args.is_empty() {
+        #[cfg(feature = "gui")]
+        {
+            return crate::gui::run_gui();
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            print_usage();
+            return Ok(());
+        }
+    }
+    if matches!(args[0].as_str(), "help" | "-h" | "--help") {
         print_usage();
         return Ok(());
     }
@@ -24,6 +36,16 @@ pub fn run() -> Result<(), String> {
         .unwrap_or_else(|| PathBuf::from("config.json"));
 
     match subcmd {
+        "gui" => {
+            #[cfg(feature = "gui")]
+            {
+                crate::gui::run_gui()
+            }
+            #[cfg(not(feature = "gui"))]
+            {
+                Err("此版本為純 CLI 版，未包含 GUI 介面。請改用包含 GUI 的發行版或以 `--features gui` 重新編譯。".to_string())
+            }
+        }
         "init-config" => {
             let cfg = AppConfig::default();
             cfg.save(&config_path)?;
@@ -58,6 +80,51 @@ pub fn run() -> Result<(), String> {
                 return Ok(());
             }
             run_batch(&cfg, &cfg.default_preset, &sources, dry_run)
+        }
+        "merge" => {
+            let cfg = AppConfig::load_or_default(&config_path)?;
+            let input_dir = find_flag_value(rest, "--input")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| cfg.output_dir.clone());
+            let output_path = find_flag_value(rest, "--output")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| cfg.output_dir.join("merged_360.mp4"));
+            let include_photos = rest.iter().any(|a| a == "--include-photos");
+            let photo_duration_secs = find_flag_value(rest, "--photo-duration")
+                .and_then(|s| s.parse::<f64>().ok())
+                .unwrap_or(5.0);
+            let force_sdr = rest.iter().any(|a| a == "--force-sdr");
+            let prefer_gpu = !rest.iter().any(|a| a == "--cpu-only");
+            let dry_run = rest.iter().any(|a| a == "--dry-run");
+            let options = MergeOptions {
+                input_dir,
+                output_path,
+                include_photos,
+                photo_duration_secs,
+                force_sdr,
+                prefer_gpu,
+                dry_run,
+            };
+            let report = run_timeline_merge(&cfg, &options, |msg| println!("{msg}"))?;
+            let spherical_label = match report.has_spherical_metadata {
+                Some(true) => "已具備 360° 球面標籤",
+                Some(false) => "缺少球面標籤",
+                None => "未驗證",
+            };
+            println!(
+                "📊 合併摘要：共 {} 項（{} 支影片、{} 張照片）、重新轉碼 {} 段｜編碼器：{}｜{}｜輸出：{}",
+                report.item_count,
+                report.video_count,
+                report.photo_count,
+                report.transcoded_count,
+                report.encoder_used.label(),
+                spherical_label,
+                report.output_path.display(),
+            );
+            if !report.color_report.all_consistent {
+                println!("⚠️ 色彩檢查提醒：偵測到 HDR/SDR 混剪，已自動套用色彩一致性處理。");
+            }
+            Ok(())
         }
         other => Err(format!("未知的子指令：{other}（使用 `insv-stitch help` 查看說明）")),
     }
@@ -125,33 +192,35 @@ fn run_scan(inputs: Vec<PathBuf>, from: Option<&str>, to: Option<&str>) -> Resul
     Ok(())
 }
 
-fn run_doctor(cfg: &AppConfig) -> Result<(), String> {
-    println!(
+/// 供 CLI 與 GUI 共用之環境健檢文字報告。
+pub fn collect_doctor_lines(cfg: &AppConfig) -> Vec<String> {
+    let mut lines = Vec::new();
+    lines.push(format!(
         "🩺 insv-stitch 環境健檢（{} / {}）",
         std::env::consts::OS,
         std::env::consts::ARCH
-    );
+    ));
     let sdk_ok = cfg.sdk_exe_path.exists();
-    println!(
+    lines.push(format!(
         "  - MediaSDK 執行檔: {} ({})",
         if sdk_ok { "✅ 存在" } else { "⚠️ 尚未找到" },
         cfg.sdk_exe_path.display()
-    );
+    ));
     if sdk_ok {
         match probe_sdk_capabilities(&cfg.sdk_exe_path) {
             Ok(caps) => {
-                println!(
+                lines.push(format!(
                     "  - SDK 指令 `-enable_10bit`: {}",
                     if caps.supports_10bit { "✅ 支援" } else { "⚠️ 不支援（維持 8-bit）" }
-                );
-                println!(
+                ));
+                lines.push(format!(
                     "  - SDK HDR 旗標: {}",
                     caps.hdr_flag
                         .as_deref()
                         .map(|f| format!("✅ 支援 ({f})"))
                         .unwrap_or_else(|| "ℹ️ 無獨立 HDR 旗標（由 SDK 依素材自動辨識）".to_string())
-                );
-                println!(
+                ));
+                lines.push(format!(
                     "  - SDK Dolby Vision 旗標: {}",
                     caps.dolby_vision_flag
                         .as_deref()
@@ -163,49 +232,59 @@ fn run_doctor(cfg: &AppConfig) -> Result<(), String> {
                                 "⚠️ 無法執行（僅支援 macOS M 系列 SDK）".to_string()
                             }
                         })
-                );
+                ));
             }
-            Err(err) => println!("  - SDK 指令驗證: ⚠️ {err}"),
+            Err(err) => lines.push(format!("  - SDK 指令驗證: ⚠️ {err}")),
         }
     }
     let model_ok = cfg.model_root_dir.exists();
-    println!(
+    lines.push(format!(
         "  - models 目錄: {} ({})",
         if model_ok { "✅ 存在" } else { "⚠️ 尚未找到" },
         cfg.model_root_dir.display()
-    );
+    ));
     match check_ffprobe_available(&cfg.ffprobe_path) {
-        Ok(ver) => println!("  - ffprobe: ✅ {ver}"),
-        Err(err) => println!("  - ffprobe: ⚠️ {err}"),
+        Ok(ver) => lines.push(format!("  - ffprobe: ✅ {ver}")),
+        Err(err) => lines.push(format!("  - ffprobe: ⚠️ {err}")),
     }
     match check_exiftool_available(&cfg.exiftool_path) {
-        Ok(ver) => println!("  - ExifTool: ✅ {ver}"),
-        Err(err) => println!("  - ExifTool: ⚠️ {err}"),
+        Ok(ver) => lines.push(format!("  - ExifTool: ✅ {ver}")),
+        Err(err) => lines.push(format!("  - ExifTool: ⚠️ {err}")),
     }
     match resolve_spatial_media_script(cfg.spatial_media_path.as_deref()) {
-        Some(p) => println!("  - spatial-media: ✅ 存在 ({})", p.display()),
-        None => println!("  - spatial-media: ⚠️ 未偵測到本地腳本（將嘗試 `python -m spatialmedia`）"),
+        Some(p) => lines.push(format!("  - spatial-media: ✅ 存在 ({})", p.display())),
+        None => lines.push("  - spatial-media: ⚠️ 未偵測到本地腳本（將嘗試 `python -m spatialmedia`）".to_string()),
     }
     let tmp_ascii = is_ascii_path(&cfg.temp_root_dir);
-    println!(
+    lines.push(format!(
         "  - 暫存根目錄: {} ({})",
         if tmp_ascii { "✅ 純 ASCII" } else { "❌ 非純 ASCII" },
         cfg.temp_root_dir.display()
-    );
+    ));
     if let Some(free) = get_free_space_bytes(&cfg.temp_root_dir) {
         let gb = free as f64 / (1024.0 * 1024.0 * 1024.0);
-        println!("  - 暫存磁碟可用空間: {gb:.1} GiB");
+        lines.push(format!("  - 暫存磁碟可用空間: {gb:.1} GiB"));
+    }
+    lines
+}
+
+fn run_doctor(cfg: &AppConfig) -> Result<(), String> {
+    for line in collect_doctor_lines(cfg) {
+        println!("{line}");
     }
     Ok(())
 }
 
 fn print_usage() {
-    println!("insv-stitch 0.1.0 — Insta360 自動拼接單一 MP4 工具（雛形）");
+    println!("insv-stitch 0.1.0 — Insta360 自動拼接單一 MP4 工具");
     println!();
     println!("用法：");
+    #[cfg(feature = "gui")]
+    println!("  insv-stitch [gui]                                啟動桌面圖形介面（GUI 版預設行為）");
     println!("  insv-stitch init-config [--config config.json]   產生預設設定檔");
     println!("  insv-stitch doctor [--config config.json]        檢查 SDK、ffprobe 與暫存路徑");
     println!("  insv-stitch scan [--input <路徑>...] [--from <時間>] [--to <時間>]");
     println!("  insv-stitch stitch [--input <路徑>...] [--from <時間>] [--to <時間>] [--dry-run]");
+    println!("  insv-stitch merge [--input <目錄>] [--output <merged.mp4>] [--include-photos] [--photo-duration <秒>] [--force-sdr] [--cpu-only] [--dry-run]");
     println!("  insv-stitch clean-tmp [--config config.json]     清理孤兒暫存資料夾");
 }

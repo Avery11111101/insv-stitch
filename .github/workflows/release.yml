@@ -63,7 +63,7 @@ jobs:
           fi
 
   build:
-    name: Build CLI (${{ matrix.platform }})
+    name: Build ${{ matrix.variant_label }} (${{ matrix.platform }})
     needs: prepare
     if: needs.prepare.outputs.should_release == 'true'
     runs-on: ${{ matrix.os }}
@@ -73,13 +73,35 @@ jobs:
         include:
           - os: windows-latest
             platform: windows-x64
+            variant: cli
+            variant_label: CLI
+            cargo_flags: ""
             bin_name: insv-stitch.exe
             archive_name: insv-stitch-cli-windows-x64.zip
             example_config: config.example.json
+          - os: windows-latest
+            platform: windows-x64
+            variant: gui
+            variant_label: GUI+CLI
+            cargo_flags: "--features gui"
+            bin_name: insv-stitch.exe
+            archive_name: insv-stitch-gui-windows-x64.zip
+            example_config: config.example.json
           - os: macos-latest
             platform: macos-arm64
+            variant: cli
+            variant_label: CLI
+            cargo_flags: ""
             bin_name: insv-stitch
             archive_name: insv-stitch-cli-macos-arm64.zip
+            example_config: config.macos.example.json
+          - os: macos-latest
+            platform: macos-arm64
+            variant: gui
+            variant_label: GUI+CLI
+            cargo_flags: "--features gui"
+            bin_name: insv-stitch
+            archive_name: insv-stitch-gui-macos-arm64.zip
             example_config: config.macos.example.json
     steps:
       - name: Checkout repository
@@ -92,10 +114,10 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Run unit tests
-        run: cargo test --locked
+        run: cargo test --locked ${{ matrix.cargo_flags }}
 
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo build --release --locked ${{ matrix.cargo_flags }}
 
       - name: Package release archive (Windows)
         if: runner.os == 'Windows'
@@ -113,19 +135,19 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          STAGE="dist/insv-stitch-cli-${{ matrix.platform }}"
+          STAGE="dist/insv-stitch-${{ matrix.variant }}-${{ matrix.platform }}"
           mkdir -p "$STAGE"
           cp "target/release/${{ matrix.bin_name }}" "$STAGE/${{ matrix.bin_name }}"
           chmod +x "$STAGE/${{ matrix.bin_name }}"
           cp "${{ matrix.example_config }}" "$STAGE/${{ matrix.example_config }}"
           cp "README.md" "$STAGE/README.md"
           cp "THIRD_PARTY_NOTICES.md" "$STAGE/THIRD_PARTY_NOTICES.md"
-          (cd dist && zip -r "${{ matrix.archive_name }}" "insv-stitch-cli-${{ matrix.platform }}")
+          (cd dist && zip -r "${{ matrix.archive_name }}" "insv-stitch-${{ matrix.variant }}-${{ matrix.platform }}")
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v6
         with:
-          name: insv-stitch-cli-${{ matrix.platform }}
+          name: insv-stitch-${{ matrix.variant }}-${{ matrix.platform }}
           path: dist/${{ matrix.archive_name }}
           if-no-files-found: error
 
