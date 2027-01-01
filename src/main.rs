@@ -3,6 +3,7 @@ use std::process::ExitCode;
 mod cli;
 mod config;
 mod encoding;
+mod metadata;
 mod pipeline;
 mod probe;
 mod scanner;
