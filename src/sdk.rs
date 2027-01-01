@@ -5,15 +5,9 @@
 
 use crate::config::{AppConfig, HdrMode, OutputFormat, StitchPreset};
 use crate::encoding::decode_output;
+use crate::process_util::command_no_window;
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::process::Command;
-
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 由 `MediaSDKTest -help` 解析出的實際支援旗標能力。
 #[derive(Debug, Clone, Default)]
@@ -93,10 +87,7 @@ pub fn probe_sdk_capabilities(sdk_exe_path: &Path) -> Result<SdkCapabilities, St
     if !sdk_exe_path.exists() {
         return Err(format!("找不到 SDK 執行檔：{}", sdk_exe_path.display()));
     }
-    let mut cmd = Command::new(sdk_exe_path);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd
+    let output = command_no_window(sdk_exe_path)
         .arg("-help")
         .output()
         .map_err(|e| format!("無法執行 SDK 指令驗證（{}）：{e}", sdk_exe_path.display()))?;
@@ -298,10 +289,7 @@ pub fn run_sdk_stitch(
         ));
     }
 
-    let mut cmd = Command::new(&config.sdk_exe_path);
-    #[cfg(target_os = "windows")]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let output = cmd
+    let output = command_no_window(&config.sdk_exe_path)
         .args(args)
         .output()
         .map_err(|e| format!("啟動 MediaSDK 執行檔失敗：{e}"))?;

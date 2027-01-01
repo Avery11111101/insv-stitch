@@ -7,14 +7,8 @@
 
 use crate::encoding::decode_output;
 use crate::probe::resolve_tool_path;
+use crate::process_util::command_no_window;
 use std::path::Path;
-use std::process::Command;
-
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 /// 可用編碼器類型（優先 GPU，無則回退 CPU）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,18 +57,6 @@ pub struct EncoderSelection {
     pub kind: EncoderKind,
     pub hwaccel: Option<&'static str>,
     pub reason: String,
-}
-
-/// 套用 Windows 隱藏主控台視窗旗標（避免從 GUI 啟動 FFmpeg 時閃出黑框）。
-pub(crate) fn apply_no_window(cmd: &mut Command) {
-    #[cfg(target_os = "windows")]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = cmd;
-    }
 }
 
 /// 依優先順序回傳所有候選 GPU 編碼器。
@@ -161,8 +143,7 @@ pub fn encoder_tuning_args(encoder: EncoderKind) -> Vec<String> {
 
 /// 實際以極小畫面測試該編碼器是否能在目前硬體與驅動下啟動。
 pub fn probe_encoder_usable(ffmpeg_bin: &Path, encoder: EncoderKind) -> bool {
-    let mut cmd = Command::new(ffmpeg_bin);
-    apply_no_window(&mut cmd);
+    let mut cmd = command_no_window(ffmpeg_bin);
     cmd.args([
         "-hide_banner",
         "-loglevel",
@@ -188,8 +169,7 @@ pub fn detect_video_encoder_with_probe(
     prefer_gpu: bool,
 ) -> EncoderSelection {
     let resolved = resolve_tool_path(ffmpeg_bin);
-    let mut cmd = Command::new(&resolved);
-    apply_no_window(&mut cmd);
+    let mut cmd = command_no_window(&resolved);
     let output = cmd.args(["-hide_banner", "-encoders"]).output();
 
     let text = match output {

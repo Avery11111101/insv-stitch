@@ -10,8 +10,9 @@
 use crate::config::AppConfig;
 use crate::encoding::decode_output;
 use crate::merge_encoder::{
-    apply_no_window, detect_video_encoder_with_probe, encoder_tuning_args,
+    detect_video_encoder_with_probe, encoder_tuning_args,
 };
+use crate::process_util::command_no_window;
 #[cfg(test)]
 use crate::merge_encoder::select_best_encoder;
 pub use crate::merge_encoder::EncoderKind;
@@ -22,7 +23,6 @@ use crate::scanner::parse_filename_timestamp;
 use crate::staging::{commit_output_file, new_job_id, JobTempDir};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// 時間軸項目類型。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -640,9 +640,7 @@ where
 }
 
 fn run_ffmpeg(ffmpeg_bin: &Path, args: &[String]) -> Result<(), String> {
-    let mut cmd = Command::new(ffmpeg_bin);
-    apply_no_window(&mut cmd);
-    let output = cmd
+    let output = command_no_window(ffmpeg_bin)
         .args(args)
         .output()
         .map_err(|e| format!("啟動 ffmpeg 失敗：{e}"))?;

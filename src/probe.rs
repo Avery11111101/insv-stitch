@@ -1,8 +1,8 @@
 //! 透過 `ffprobe` 驗證輸出檔與 360° 空間媒體中繼資料（Spherical Metadata）。
 
 use crate::encoding::decode_output;
+use crate::process_util::command_no_window;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// 來源素材之規格探測結果（用於自動對齊原畫質輸出與 HDR / 10-bit 判斷）。
 #[derive(Debug, Clone, Default)]
@@ -92,7 +92,7 @@ pub fn compute_equirectangular_size(width: u32, height: u32) -> Option<String> {
 /// 透過 `ffprobe` 探測原始 `.insv` / `.insp` 的解析度、時長與建立時間。
 pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMediaInfo, String> {
     let resolved = resolve_tool_path(ffprobe_bin);
-    let output = Command::new(&resolved)
+    let output = command_no_window(&resolved)
         .args([
             "-v",
             "error",
@@ -185,7 +185,7 @@ pub struct ProbeReport {
 /// 檢查 `ffprobe` 是否可用，並回傳版本第一行（支援自動探測 `PATH` 與 WinGet 目錄）。
 pub fn check_ffprobe_available(ffprobe_bin: &str) -> Result<String, String> {
     let resolved = resolve_tool_path(ffprobe_bin);
-    let output = Command::new(&resolved)
+    let output = command_no_window(&resolved)
         .arg("-version")
         .output()
         .map_err(|e| format!("找不到 {ffprobe_bin}（已嘗試自動搜尋）：{e}"))?;
@@ -246,7 +246,7 @@ fn find_in_local_programs(bin_name: &str) -> Option<PathBuf> {
 
 #[cfg(windows)]
 fn find_via_where(bin_name: &str) -> Option<PathBuf> {
-    let output = Command::new("where.exe").arg(bin_name).output().ok()?;
+    let output = command_no_window("where.exe").arg(bin_name).output().ok()?;
     if !output.status.success() {
         return None;
     }
@@ -299,7 +299,7 @@ fn find_in_winget(bin_name: &str) -> Option<PathBuf> {
 /// 對已產出的 360 MP4/JPG 執行基本結構與球面空間媒體標籤檢測。
 pub fn verify_output_media(ffprobe_bin: &str, media_path: &Path) -> Result<ProbeReport, String> {
     let resolved = resolve_tool_path(ffprobe_bin);
-    let output = Command::new(&resolved)
+    let output = command_no_window(&resolved)
         .args([
             "-v",
             "error",

@@ -8,14 +8,14 @@
 use crate::config::AppConfig;
 use crate::encoding::decode_output;
 use crate::probe::resolve_tool_path;
+use crate::process_util::command_no_window;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 /// 檢查 `ExifTool` 是否可用並回傳版本字串。
 pub fn check_exiftool_available(exiftool_bin: &str) -> Result<String, String> {
     let resolved = resolve_tool_path(exiftool_bin);
-    let output = Command::new(&resolved)
+    let output = command_no_window(&resolved)
         .arg("-ver")
         .output()
         .map_err(|e| format!("找不到 {exiftool_bin}（已嘗試自動搜尋）：{e}"))?;
@@ -57,7 +57,7 @@ pub fn sync_photo_metadata(
     pano_size: Option<(u32, u32)>,
 ) -> Result<(), String> {
     let exiftool = resolve_tool_path(exiftool_bin);
-    let mut cmd = Command::new(&exiftool);
+    let mut cmd = command_no_window(&exiftool);
     cmd.args(["-overwrite_original", "-TagsFromFile"])
         .arg(source_insp)
         .args([
@@ -108,7 +108,7 @@ pub struct TrailerCameraInfo {
 /// 透過 `ExifTool -ee` 解析 `.insv` 的 Insta360 trailer 相機資訊（不擷取序號以保護隱私）。
 pub fn read_insv_trailer_info(exiftool_bin: &str, source_insv: &Path) -> Option<TrailerCameraInfo> {
     let exiftool = resolve_tool_path(exiftool_bin);
-    let output = Command::new(&exiftool)
+    let output = command_no_window(&exiftool)
         .args(["-ee", "-j", "-Model", "-Firmware"])
         .arg(source_insv)
         .output()
@@ -155,7 +155,7 @@ pub fn sync_video_camera_metadata(
     let exiftool = resolve_tool_path(exiftool_bin);
     let trailer = read_insv_trailer_info(exiftool_bin, source_insv);
 
-    let mut cmd = Command::new(&exiftool);
+    let mut cmd = command_no_window(&exiftool);
     cmd.args(["-overwrite_original", "-TagsFromFile"])
         .arg(source_insv)
         .args([
@@ -202,7 +202,7 @@ pub fn inject_video_spatial_media(config: &AppConfig, mp4_path: &Path) -> Result
 
     let script = resolve_spatial_media_script(config.spatial_media_path.as_deref());
     let python_bin = resolve_tool_path("python");
-    let mut cmd = Command::new(&python_bin);
+    let mut cmd = command_no_window(&python_bin);
     let source_label = if let Some(ref script_path) = script {
         if let Some(pkg_root) = script_path.parent().and_then(|p| p.parent()) {
             let abs_root = fs::canonicalize(pkg_root).unwrap_or_else(|_| pkg_root.to_path_buf());

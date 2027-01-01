@@ -15,6 +15,7 @@ mod merge_encoder;
 mod metadata;
 mod pipeline;
 mod probe;
+mod process_util;
 mod scanner;
 mod sdk;
 mod staging;
