@@ -12,6 +12,7 @@ mod exif_reader;
 mod ffmpeg_rules;
 #[cfg(feature = "gui")]
 mod gui;
+mod i18n;
 mod media_verify;
 mod merge;
 mod merge_encoder;

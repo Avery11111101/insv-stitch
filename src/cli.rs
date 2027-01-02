@@ -1,6 +1,7 @@
 //! 命令列介面解析與子指令分派。
 
 use crate::config::AppConfig;
+use crate::i18n::{self, t};
 use crate::merge::{collect_timeline_items, run_timeline_merge, MergeOptions};
 use crate::metadata::{check_exiftool_available, resolve_spatial_media_script};
 use crate::pipeline::run_batch;
@@ -17,6 +18,16 @@ use std::path::PathBuf;
 
 pub fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
+    let config_path_early = find_flag_value(&args, "--config")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("config.json"));
+    let early_lang = find_flag_value(&args, "--lang").map(str::to_string).or_else(|| {
+        AppConfig::load_or_default(&config_path_early)
+            .ok()
+            .map(|c| c.language)
+    });
+    i18n::init_language(early_lang.as_deref());
+
     if args.is_empty() {
         #[cfg(feature = "gui")]
         {
@@ -47,7 +58,7 @@ pub fn run() -> Result<(), String> {
             }
             #[cfg(not(feature = "gui"))]
             {
-                Err("此版本為純 CLI 版，未包含 GUI 介面。請改用包含 GUI 的發行版或以 `--features gui` 重新編譯。".to_string())
+                Err(t("cli.gui_disabled"))
             }
         }
         "init-config" => {
@@ -319,6 +330,12 @@ pub fn collect_doctor_lines(cfg: &AppConfig) -> Vec<String> {
         std::env::consts::OS,
         std::env::consts::ARCH
     ));
+    lines.push(format!(
+        "  - {}: {} ({})",
+        t("cli.lang_label"),
+        i18n::current_language().code(),
+        cfg.language
+    ));
     let sdk_ok = cfg.sdk_exe_path.exists();
     lines.push(format!(
         "  - MediaSDK 執行檔: {} ({})",
@@ -419,22 +436,24 @@ fn app_version() -> &'static str {
 
 fn print_usage() {
     println!(
-        "insv-stitch {} — Insta360 自動拼接單一 MP4 工具",
-        app_version()
+        "insv-stitch {} — {}",
+        app_version(),
+        t("cli.description")
     );
     println!();
-    println!("用法：");
+    println!("{}", t("cli.usage_header"));
     #[cfg(feature = "gui")]
-    println!("  insv-stitch [gui]                                啟動桌面圖形介面（GUI 版預設行為）");
-    println!("  insv-stitch init-config [--config config.json]   產生預設設定檔");
-    println!("  insv-stitch doctor [--config config.json]        檢查 SDK、ffprobe 與暫存路徑");
-    println!("  insv-stitch scan [--input <路徑>...] [--from <時間>] [--to <時間>]");
-    println!("  insv-stitch stitch [--input <路徑>...] [--from <時間>] [--to <時間>] [--dry-run]");
-    println!("                     [--debug] [--log-level <級別>] [--log-file <路徑>]");
+    println!("  insv-stitch [gui]                                Start desktop GUI (default for GUI build)");
+    println!("  insv-stitch init-config [--config config.json]   Create default config file");
+    println!("  insv-stitch doctor [--config config.json]        Check SDK, ffprobe, and temp paths");
+    println!("  insv-stitch scan [--input <path>...] [--from <time>] [--to <time>]");
+    println!("  insv-stitch stitch [--input <path>...] [--from <time>] [--to <time>] [--dry-run]");
+    println!("                     [--lang auto|en|zh-TW|ja]");
+    println!("                     [--debug] [--log-level <level>] [--log-file <path>]");
     println!("                     [--colorplus] [--coolingshell] [--accessory-type <N>]");
     println!("                     [--disable-cuda] [--soft-encode] [--soft-decode] [--accel auto|cpu]");
-    println!("                     [--image-type jpg|png] [--image-sequence-dir <目錄>] [--export-frame-index <區間>]");
-    println!("  insv-stitch merge [--input <目錄>] [--output <merged.mp4>] [--include-photos] [--photo-duration <秒>] [--force-sdr] [--cpu-only] [--timezone <auto|+08:00>] [--no-timeline] [--no-cc] [--dry-run]");
-    println!("  insv-stitch timeline [--input <目錄>] [--output <timeline.txt>] [--cc-output <cc.srt>] [--include-photos] [--photo-duration <秒>] [--timezone <auto|+08:00>]");
-    println!("  insv-stitch clean-tmp [--config config.json]     清理孤兒暫存資料夾");
+    println!("                     [--image-type jpg|png] [--image-sequence-dir <dir>] [--export-frame-index <range>]");
+    println!("  insv-stitch merge [--input <dir>] [--output <merged.mp4>] [--include-photos] [--photo-duration <sec>] [--force-sdr] [--cpu-only] [--timezone <auto|+08:00>] [--no-timeline] [--no-cc] [--dry-run]");
+    println!("  insv-stitch timeline [--input <dir>] [--output <timeline.txt>] [--cc-output <cc.srt>] [--include-photos] [--photo-duration <sec>] [--timezone <auto|+08:00>]");
+    println!("  insv-stitch clean-tmp [--config config.json]     Clean orphan temp folders");
 }

@@ -16,6 +16,7 @@ mod views_ops;
 mod workflow;
 
 use crate::config::AppConfig;
+use crate::i18n::{self, t, tf};
 use crate::merge::{build_planned_timeline_entries, CustomTimelineEntry};
 use crate::pipeline::ProgressUpdate;
 use crate::timeline::TimezoneOption;
@@ -132,6 +133,7 @@ impl InsvStitchApp {
         configure_flat_visuals(&cc.egui_ctx);
         let config_path = PathBuf::from("config.json");
         let config = AppConfig::load_or_default(&config_path).unwrap_or_default();
+        i18n::init_language(Some(&config.language));
         let merge_input_dir = config.output_dir.to_string_lossy().into_owned();
         let merge_output_path = config
             .output_dir
@@ -520,35 +522,35 @@ impl InsvStitchApp {
             return;
         };
         let mut open = true;
-        egui::Window::new("未儲存的設定")
+        egui::Window::new(t("unsaved.title"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .open(&mut open)
             .show(ctx, |ui| {
-                ui.label("離開前是否儲存變更？")
-                    .on_hover_text("您已編輯設定，尚未寫入 config.json。");
+                ui.label(t("unsaved.prompt"))
+                    .on_hover_text(t("unsaved.hover"));
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    if ui.button("儲存並離開").clicked() {
+                    if ui.button(t("unsaved.save_leave")).clicked() {
                         match self.save_settings_from_ui() {
                             Ok(()) => {
                                 self.active_tab = target;
                                 self.pending_tab_switch = None;
                             }
                             Err(err) => {
-                                self.logs.push(format!("儲存設定失敗：{err}"));
+                                self.logs.push(tf("settings.save_err", &[("err", &err)]));
                                 self.pending_tab_switch = None;
                             }
                         }
                     }
-                    if ui.button("捨棄").clicked() {
+                    if ui.button(t("unsaved.discard")).clicked() {
                         self.revert_settings_to_saved();
-                        self.logs.push("已捨棄未儲存的設定變更。".to_string());
+                        self.logs.push(t("unsaved.discarded_log"));
                         self.active_tab = target;
                         self.pending_tab_switch = None;
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(t("app.cancel")).clicked() {
                         self.pending_tab_switch = None;
                     }
                 });
@@ -563,22 +565,22 @@ impl InsvStitchApp {
         let cpu_text = snap
             .cpu_percent
             .map(|v| format!("CPU {v:.0}%"))
-            .unwrap_or_else(|| "CPU 偵測中".to_string());
+            .unwrap_or_else(|| t("monitor.cpu_detecting"));
         let ram_text = match (snap.ram_used_gb, snap.ram_total_gb) {
             (Some(used), Some(total)) if total > 0.0 => {
                 let pct = (used / total) * 100.0;
                 format!("RAM {used:.1}/{total:.1} GB ({pct:.0}%)")
             }
-            (None, Some(total)) => format!("RAM 總計 {total:.1} GB"),
-            _ => "RAM 偵測中".to_string(),
+            (None, Some(total)) => tf("monitor.ram_total", &[("total", &format!("{total:.1}"))]),
+            _ => t("monitor.ram_detecting"),
         };
         let gpu_text = match (snap.gpu_percent, snap.gpu_vram_used_mb, snap.gpu_vram_total_mb) {
             (Some(util), Some(used), Some(total)) => {
                 let name = snap.gpu_name.as_deref().unwrap_or("GPU");
-                format!("{name} {util:.0}%｜VRAM {used}/{total} MB")
+                format!("{name} {util:.0}% | VRAM {used}/{total} MB")
             }
             (Some(util), _, _) => format!("GPU {util:.0}%"),
-            _ => "GPU 無法偵測".to_string(),
+            _ => t("monitor.gpu_unavailable"),
         };
 
         ui.horizontal_wrapped(|ui| {
@@ -587,7 +589,7 @@ impl InsvStitchApp {
             ui.small(ram_text);
             ui.separator();
             ui.small(gpu_text)
-                .on_hover_text("NVIDIA 顯卡透過 nvidia-smi 讀取；對照工作管理員請看 Video Encode 圖表。");
+                .on_hover_text(t("monitor.gpu_hover"));
         });
     }
 
@@ -606,15 +608,15 @@ impl InsvStitchApp {
                 .unwrap_or(0.0);
             let eta_text = if elapsed >= 2.0 && fraction >= 0.01 && fraction < 0.999 {
                 let remain = elapsed * (1.0 - fraction as f64) / fraction as f64;
-                format!("預估剩餘 {}", format_duration(remain))
+                tf("progress.eta", &[("time", &format_duration(remain))])
             } else if completed > 0 && total > completed {
                 let per_item = elapsed / completed as f64;
                 let remain = per_item * (total - completed) as f64;
-                format!("預估剩餘 {}", format_duration(remain))
+                tf("progress.eta", &[("time", &format_duration(remain))])
             } else if total > 0 {
-                "正在估算剩餘時間...".to_string()
+                t("progress.estimating")
             } else {
-                "處理中...".to_string()
+                t("progress.working")
             };
 
             let mut want_pause = false;
@@ -626,42 +628,49 @@ impl InsvStitchApp {
                     ui.spinner();
                     ui.strong(&stage);
                     if !current_item.is_empty() {
-                        ui.label(format!("｜{current_item}"));
+                        ui.label(format!(" | {current_item}"));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if has_pause {
                             let label = if pause_requested {
-                                "暫停中..."
+                                t("progress.pausing")
                             } else {
-                                "暫停"
+                                t("progress.pause")
                             };
                             if ui
                                 .add_enabled(!pause_requested, egui::Button::new(label))
-                                .on_hover_text("完成當前檔案後安全暫停，並保留進度以便續傳。")
+                                .on_hover_text(t("progress.pause_hover"))
                                 .clicked()
                             {
                                 want_pause = true;
                             }
                         }
-                        ui.label(format!("{}｜{eta_text}", format_duration(elapsed)));
+                        ui.label(format!("{} | {eta_text}", format_duration(elapsed)));
                     });
                 });
                 let bar = if total > 0 {
                     egui::ProgressBar::new(fraction)
                         .animate(true)
-                        .text(format!(
-                            "總進度 {completed} / {total}（{:.1}%）",
-                            fraction * 100.0
+                        .text(tf(
+                            "progress.total",
+                            &[
+                                ("completed", &completed.to_string()),
+                                ("total", &total.to_string()),
+                                ("pct", &format!("{:.1}", fraction * 100.0)),
+                            ],
                         ))
                 } else {
-                    egui::ProgressBar::new(0.0).animate(true).text("分析／執行中...")
+                    egui::ProgressBar::new(0.0).animate(true).text(t("progress.analyzing"))
                 };
                 ui.add(bar);
 
                 if let Some(sub) = sub_fraction {
                     ui.add_space(3.0);
                     let sub_text = if detail.is_empty() {
-                        format!("目前項目 {:.0}%", sub * 100.0)
+                        tf(
+                            "progress.current_item",
+                            &[("pct", &format!("{:.0}", sub * 100.0))],
+                        )
                     } else {
                         detail
                     };
@@ -700,12 +709,12 @@ impl InsvStitchApp {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(
                 egui::Color32::from_rgb(120, 220, 140),
-                format!("新版本 {tag} 可安裝（目前 v{cur}）"),
+                tf("update.banner", &[("tag", &tag), ("version", &cur)]),
             );
-            if ui.button("下載").clicked() {
+            if ui.button(t("app.download")).clicked() {
                 open_url_in_browser(&url);
             }
-            if ui.button("忽略").clicked() {
+            if ui.button(t("app.dismiss")).clicked() {
                 self.update_banner_dismissed = true;
             }
         });
@@ -749,14 +758,14 @@ impl eframe::App for InsvStitchApp {
                 ));
                 ui.separator();
                 let settings_label = if self.is_settings_dirty() {
-                    "設定 *"
+                    t("tab.settings_dirty")
                 } else {
-                    "設定"
+                    t("tab.settings")
                 };
                 for (tab, label) in [
-                    (ActiveTab::Stitch, "拼接轉檔"),
-                    (ActiveTab::Merge, "時間軸合併"),
-                    (ActiveTab::Doctor, "環境檢查"),
+                    (ActiveTab::Stitch, t("tab.stitch")),
+                    (ActiveTab::Merge, t("tab.merge")),
+                    (ActiveTab::Doctor, t("tab.doctor")),
                     (ActiveTab::Settings, settings_label),
                 ] {
                     if ui.selectable_label(self.active_tab == tab, label).clicked() {
@@ -766,42 +775,42 @@ impl eframe::App for InsvStitchApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.busy {
                         ui.spinner();
-                        ui.label("執行中");
+                        ui.label(t("app.status_busy"));
                     } else {
-                        ui.label("就緒");
+                        ui.label(t("app.status_ready"));
                     }
-                    ui.menu_button("更新", |ui| {
-                        if ui.button("重新檢查 GitHub 版本").clicked() {
+                    ui.menu_button(t("update.menu"), |ui| {
+                        if ui.button(t("update.recheck")).clicked() {
                             self.update_banner_dismissed = false;
                             self.update_rx = Some(spawn_update_check());
                             ui.close_menu();
                         }
                         if let Some(ref st) = self.update_status {
                             ui.separator();
-                            ui.label(format!("目前版本：v{}", st.current_version));
+                            ui.label(tf("update.current_version", &[("version", &st.current_version)]));
                             if let Some(ref stable) = st.latest_stable {
-                                if ui.button(format!("正式版：{}（開啟頁面）", stable.tag)).clicked() {
+                                if ui.button(tf("update.stable_btn", &[("tag", &stable.tag)])).clicked() {
                                     open_url_in_browser(&stable.html_url);
                                     ui.close_menu();
                                 }
                             } else {
-                                ui.label("正式版：尚無已發佈版本");
+                                ui.label(t("update.stable_none"));
                             }
                             if let Some(ref pre) = st.latest_prerelease {
-                                if ui.button(format!("預發佈測試版：{}（手動更新）", pre.tag)).clicked() {
+                                if ui.button(tf("update.pre_btn", &[("tag", &pre.tag)])).clicked() {
                                     open_url_in_browser(&pre.html_url);
                                     ui.close_menu();
                                 }
                             } else {
-                                ui.label("預發佈測試版：尚無");
+                                ui.label(t("update.pre_none"));
                             }
                             if let Some(ref err) = st.error {
                                 ui.colored_label(egui::Color32::from_rgb(220, 170, 90), err);
                             }
                         } else {
                             ui.separator();
-                            ui.label(format!("目前版本：v{}", env!("CARGO_PKG_VERSION")));
-                            ui.label("正在背景檢查更新...");
+                            ui.label(tf("update.current_version", &[("version", env!("CARGO_PKG_VERSION"))]));
+                            ui.label(t("update.checking"));
                         }
                     });
                 });
@@ -819,8 +828,8 @@ impl eframe::App for InsvStitchApp {
                 self.show_progress_bar(ui);
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    ui.strong("紀錄");
-                    if ui.button("清除").clicked() {
+                    ui.strong(t("app.logs"));
+                    if ui.button(t("app.clear")).clicked() {
                         self.logs.clear();
                     }
                 });
@@ -850,7 +859,14 @@ fn format_duration(secs: f64) -> String {
     let m = (total % 3600) / 60;
     let s = total % 60;
     if h > 0 {
-        format!("{h} 時 {m:02} 分 {s:02} 秒")
+        tf(
+            "progress.hours_format",
+            &[
+                ("h", &h.to_string()),
+                ("m", &format!("{m:02}")),
+                ("s", &format!("{s:02}")),
+            ],
+        )
     } else {
         format!("{m:02}:{s:02}")
     }
@@ -865,7 +881,7 @@ pub fn run_gui() -> Result<(), String> {
         ..Default::default()
     };
     eframe::run_native(
-        &format!("insv-stitch 360° 工作台 v{}", env!("CARGO_PKG_VERSION")),
+        &tf("app.window_title", &[("version", env!("CARGO_PKG_VERSION"))]),
         options,
         Box::new(|cc| Ok(Box::new(InsvStitchApp::new(cc)))),
     )
@@ -904,37 +920,55 @@ fn configure_flat_visuals(ctx: &egui::Context) {
     ctx.set_visuals(visuals);
 }
 
-/// 載入系統繁體中文字型，避免 `egui` 預設字型顯示方塊。
+/// 載入系統 CJK（繁體中文＋日文）字型，避免 `egui` 預設字型顯示方塊。
 fn configure_cjk_fonts(ctx: &egui::Context) {
-    let candidates = [
-        // Windows
+    let tc_candidates = [
+        // Windows Traditional Chinese
         r"C:\Windows\Fonts\msjh.ttc",
         r"C:\Windows\Fonts\msjhbd.ttc",
         r"C:\Windows\Fonts\kaiu.ttf",
         r"C:\Windows\Fonts\mingliu.ttc",
-        // macOS
+        // macOS Traditional Chinese
         "/System/Library/Fonts/PingFang.ttc",
         "/System/Library/Fonts/STHeiti Light.ttc",
         "/System/Library/Fonts/Hiragino Sans GB.ttc",
     ];
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts
-                .font_data
-                .insert("cjk".to_owned(), egui::FontData::from_owned(bytes));
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "cjk".to_owned());
-            fonts
-                .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .insert(0, "cjk".to_owned());
-            ctx.set_fonts(fonts);
-            return;
+    let ja_candidates = [
+        // Windows Japanese
+        r"C:\Windows\Fonts\YuGothR.ttc",
+        r"C:\Windows\Fonts\meiryo.ttc",
+        r"C:\Windows\Fonts\msgothic.ttc",
+        // macOS Japanese
+        "/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc",
+        "/System/Library/Fonts/Hiragino Sans W3.ttc",
+    ];
+
+    let mut fonts = egui::FontDefinitions::default();
+    let mut loaded = false;
+
+    for (name, candidates) in [("cjk_tc", tc_candidates.as_slice()), ("cjk_ja", ja_candidates.as_slice())] {
+        for path in candidates {
+            if let Ok(bytes) = std::fs::read(path) {
+                fonts
+                    .font_data
+                    .insert(name.to_owned(), egui::FontData::from_owned(bytes));
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Proportional)
+                    .or_default()
+                    .push(name.to_owned());
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Monospace)
+                    .or_default()
+                    .push(name.to_owned());
+                loaded = true;
+                break;
+            }
         }
+    }
+
+    if loaded {
+        ctx.set_fonts(fonts);
     }
 }

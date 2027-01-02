@@ -136,7 +136,9 @@ jobs:
           Copy-Item "target/release/${{ matrix.bin_name }}" "$stage/${{ matrix.bin_name }}"
           Copy-Item "${{ matrix.example_config }}" "$stage/${{ matrix.example_config }}"
           Copy-Item "README.md" "$stage/README.md"
+          Copy-Item "README.zh-TW.md" "$stage/README.zh-TW.md"
           Copy-Item "THIRD_PARTY_NOTICES.md" "$stage/THIRD_PARTY_NOTICES.md"
+          Copy-Item "locales" "$stage/locales" -Recurse
           Compress-Archive -Path "$stage/*" -DestinationPath "dist/${{ matrix.archive_name }}" -Force
 
       - name: Package release archive (macOS)
@@ -149,7 +151,9 @@ jobs:
           chmod +x "$STAGE/${{ matrix.bin_name }}"
           cp "${{ matrix.example_config }}" "$STAGE/${{ matrix.example_config }}"
           cp "README.md" "$STAGE/README.md"
+          cp "README.zh-TW.md" "$STAGE/README.zh-TW.md"
           cp "THIRD_PARTY_NOTICES.md" "$STAGE/THIRD_PARTY_NOTICES.md"
+          cp -r "locales" "$STAGE/locales"
           (cd dist && zip -r "${{ matrix.archive_name }}" "insv-stitch-${{ matrix.variant }}-${{ matrix.platform }}")
 
       - name: Upload build artifact

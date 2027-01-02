@@ -67,8 +67,8 @@ impl DateTimePickerState {
         let mut result = None;
         let mut open = self.open;
         let title = match self.target {
-            DateTimeTarget::From => "選取起始日期與時間",
-            DateTimeTarget::To => "選取結束日期與時間",
+            DateTimeTarget::From => crate::i18n::t("dt.title_from"),
+            DateTimeTarget::To => crate::i18n::t("dt.title_to"),
         };
         egui::Window::new(title)
             .open(&mut open)
@@ -76,22 +76,22 @@ impl DateTimePickerState {
             .resizable(false)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label("年");
+                    ui.label(crate::i18n::t("dt.year"));
                     ui.add(egui::DragValue::new(&mut self.year).range(2015..=2040).speed(0.2));
-                    ui.label("月");
+                    ui.label(crate::i18n::t("dt.month"));
                     ui.add(egui::DragValue::new(&mut self.month).range(1..=12).speed(0.2));
                     let max_day = days_in_month(self.year, self.month);
                     if self.day > max_day {
                         self.day = max_day;
                     }
-                    ui.label("日");
+                    ui.label(crate::i18n::t("dt.day"));
                     ui.add(egui::DragValue::new(&mut self.day).range(1..=max_day).speed(0.2));
                 });
 
                 ui.horizontal(|ui| {
-                    ui.label("時");
+                    ui.label(crate::i18n::t("dt.hour"));
                     ui.add(egui::DragValue::new(&mut self.hour).range(0..=23).speed(0.2));
-                    ui.label("分");
+                    ui.label(crate::i18n::t("dt.minute"));
                     ui.add(egui::DragValue::new(&mut self.minute).range(0..=59).speed(0.5));
                 });
 
@@ -116,13 +116,13 @@ impl DateTimePickerState {
                 ui.add_space(6.0);
 
                 ui.horizontal(|ui| {
-                    if ui.button("套用").on_hover_text("套用後仍可在主畫面輸入框內手動微調。").clicked() {
+                    if ui.button(crate::i18n::t("app.apply")).on_hover_text(crate::i18n::t("dt.apply_hover")).clicked() {
                         result = Some((self.target, Some(self.formatted())));
                     }
-                    if ui.button("清除").clicked() {
+                    if ui.button(crate::i18n::t("app.clear")).clicked() {
                         result = Some((self.target, None));
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button(crate::i18n::t("app.cancel")).clicked() {
                         self.open = false;
                     }
                 });

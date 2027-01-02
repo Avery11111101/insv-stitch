@@ -260,9 +260,16 @@ impl Default for StitchPreset {
     }
 }
 
+fn default_language() -> String {
+    "auto".to_string()
+}
+
 /// 全域應用程式設定。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AppConfig {
+    /// 介面語言（`"auto"` 自動偵測系統語言，或 `"en"` / `"zh-TW"` / `"ja"`）。
+    #[serde(default = "default_language")]
+    pub language: String,
     pub sdk_exe_path: PathBuf,
     pub model_root_dir: PathBuf,
     pub ffprobe_path: String,
@@ -293,6 +300,7 @@ impl Default for AppConfig {
             )
         };
         Self {
+            language: default_language(),
             sdk_exe_path,
             model_root_dir,
             ffprobe_path: "ffprobe".to_string(),
