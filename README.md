@@ -2,6 +2,13 @@
 
 以 **Rust** 搭配 Insta360 `MediaSDK` 的自動化全景影片拼接工具，目標取代 Insta360 Studio 的重複匯出流程。
 
+## 介面預覽
+
+| 拼接轉檔 | 時間軸合併 |
+| :---: | :---: |
+| ![insv-stitch 拼接轉檔介面](docs/images/gui-stitch.jpg) | ![insv-stitch 時間軸合併介面](docs/images/gui-merge.jpg) |
+| 自動偵測記憶卡、即時總進度與 FFmpeg 細項進度、硬體資源監控 | 影片與 360° 照片混合排序、GPU 加速、YT 時間軸與 CC 字幕輸出 |
+
 ## 核心設計
 
 - **SD 卡直讀免複製**：`DCIM\Camera01` 為純 ASCII 路徑，直接讓 `MediaSDKTest.exe` 唯讀原始 `.insv` / `.insp`。
