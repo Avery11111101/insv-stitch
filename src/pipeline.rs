@@ -9,10 +9,13 @@ use crate::config::{
     estimate_output_bytes, target_format_for_source_with_preset, AppConfig, OutputFormat,
     StitchPreset,
 };
+use crate::ffmpeg_rules::build_remux_genpts_repair_args;
+use crate::media_verify::verify_video_timeline_integrity;
 use crate::metadata::{
     inject_video_spatial_media, parse_size_pair, sync_photo_metadata, sync_video_camera_metadata,
 };
-use crate::probe::{probe_source_media, verify_output_media};
+use crate::probe::{probe_source_media, resolve_tool_path, verify_output_media};
+use crate::process_util::command_no_window;
 use crate::sdk::{
     build_sdk_args, probe_sdk_capabilities, run_sdk_stitch_with_progress, validate_sdk_command,
     SdkCapabilities,
@@ -570,30 +573,74 @@ fn process_single_file<FLog: FnMut(&str), FSub: FnMut(Option<f32>, String)>(
 
     let mut spherical = None;
     if actual_format == OutputFormat::Mp4 {
-        on_sub_progress(Some(0.98), "驗證輸出與 360° 球面標籤...".to_string());
-        match verify_output_media(&config.ffprobe_path, &staged_output) {
-            Ok(report) => {
-                on_log(&format!("   驗證：{}", report.raw_summary));
-                if let Some(ref color) = report.color_summary {
-                    on_log(&format!("   輸出色彩：{color}"));
+        on_sub_progress(Some(0.97), "驗證輸出結構與時間軸健康度...".to_string());
+        let report = verify_output_media(&config.ffprobe_path, &staged_output)
+            .map_err(|e| format!("輸出影片結構驗證失敗，拒絕標記完成：{e}"))?;
+        if report.duration_secs.unwrap_or(0.0) <= 0.05 {
+            return Err(format!(
+                "輸出影片時長異常（{:?}s），可能轉檔中斷或損毀",
+                report.duration_secs
+            ));
+        }
+        on_log(&format!("   驗證：{}", report.raw_summary));
+        if let Some(ref color) = report.color_summary {
+            on_log(&format!("   輸出色彩：{color}"));
+        }
+        if let Some(secs) = report.duration_secs {
+            let est = estimate_output_bytes(preset.bitrate_bps, secs);
+            if est > 0 {
+                let est_mb = est as f64 / (1024.0 * 1024.0);
+                on_log(&format!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB"));
+            } else {
+                on_log(&format!("   時長：{secs:.1} 秒"));
+            }
+        }
+        spherical = Some(report.has_spherical_metadata);
+
+        // 單檔轉換後時間軸封包健康度驗證：若檢出異常凍結幀或時間戳跳空，嘗試無損重封裝修復並二次驗證
+        match verify_video_timeline_integrity(&config.ffprobe_path, &staged_output, None) {
+            Ok(health) if health.is_healthy => {
+                on_log(&format!("   ✅ 時間軸健康度驗證通過：{}", health.summary()));
+            }
+            Ok(health) => {
+                on_log(&format!(
+                    "   ⚠️ 單檔時間軸驗證異常（{}），自動嘗試無損重封裝重建時間戳...",
+                    health.summary()
+                ));
+                let repaired = job_dir.path().join("repaired.mp4");
+                let ffmpeg = resolve_tool_path(&config.ffmpeg_path);
+                let args = build_remux_genpts_repair_args(&staged_output, &repaired, None);
+                let status = command_no_window(&ffmpeg)
+                    .args(&args)
+                    .status()
+                    .map_err(|e| format!("啟動 FFmpeg 修復單檔時間軸失敗：{e}"))?;
+                if !status.success() || !is_non_empty_file(&repaired) {
+                    return Err(format!(
+                        "單檔時間軸異常且無損重封裝修復失敗：{}",
+                        health.summary()
+                    ));
                 }
-                if let Some(secs) = report.duration_secs {
-                    let est = estimate_output_bytes(preset.bitrate_bps, secs);
-                    if est > 0 {
-                        let est_mb = est as f64 / (1024.0 * 1024.0);
-                        on_log(&format!("   時長：{secs:.1} 秒｜依設定碼率預估：{est_mb:.1} MiB"));
-                    } else {
-                        on_log(&format!("   時長：{secs:.1} 秒"));
-                    }
+                let recheck = verify_video_timeline_integrity(&config.ffprobe_path, &repaired, None)?;
+                if !recheck.is_healthy {
+                    return Err(format!(
+                        "單檔經重封裝後時間軸驗證仍異常，拒絕標記完成：{}",
+                        recheck.summary()
+                    ));
                 }
-                spherical = Some(report.has_spherical_metadata);
+                fs::rename(&repaired, &staged_output)
+                    .map_err(|e| format!("覆寫修復後的暫存檔失敗：{e}"))?;
+                on_log(&format!(
+                    "   ✅ 單檔時間軸自動修復成功（{}）",
+                    recheck.summary()
+                ));
             }
             Err(err) => {
-                on_log(&format!("   ⚠️ ffprobe 驗證警告：{err}"));
+                on_log(&format!("   ⚠️ 時間軸健康度掃描警告：{err}"));
             }
         }
 
         // 若 SDK 輸出缺少 360° 球面標籤，才呼叫 google/spatial-media 補寫（僅 Spherical）。
+        on_sub_progress(Some(0.99), "檢查與補寫 360° 球面標籤...".to_string());
         if preset.inject_spatial_media && spherical != Some(true) {
             match inject_video_spatial_media(config, &staged_output) {
                 Ok(msg) => {

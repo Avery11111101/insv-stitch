@@ -134,7 +134,8 @@ cargo run -- clean-tmp
 - `src/timeline.rs`：YouTube 說明欄時間軸（含拍攝相機標頭、拍攝時間範圍、標註時區與跳轉章節）生成與跨平台電腦時區自動偵測／手動時區轉換
 - `src/subtitle.rs`：YouTube CC 字幕（`.srt`）生成模組（依各段開始拍攝時間逐秒推算當下即時時間，並顯示相機種類、快門、光圈、ISO、焦距、解析度與幀率）
 - `src/merge.rs`：多檔時間軸排序合併、HDR/SDR 一致性檢查（含 HDR 影片＋SDR 照片混剪）、10-bit 智慧保留、照片插播轉段、強制 360° 標籤驗證注入與時間軸輸出
-- `src/ffmpeg_rules.rs`：FFmpeg 智慧規則引擎（合併前預檢與替代副檔名自動對接、視訊無損＋僅音軌統一、無音軌自動補靜音、奇數／超限解析度對齊、統一 `timescale=90000`、多層 GPU→CPU 自動降級重試鏈、Concat 救援與錯誤中文診斷）
+- `src/ffmpeg_rules.rs`：FFmpeg 智慧規則引擎（合併前預檢與替代副檔名自動對接、動態對齊來源 `video_track_timescale` 與無 B-frame、無損重封裝對齊 `RemuxOnly`、視訊無損＋僅音軌統一、無音軌自動補靜音、奇數／超限解析度對齊、多層 GPU→CPU 自動降級重試鏈、Concat 救援與錯誤中文診斷）
+- `src/media_verify.rs`：轉換與合併後之封包時間軸健康度驗證器（串流掃描視訊封包 PTS/DTS/Duration，自動攔截異常凍結幀、時間戳跳空、DTS 倒退與影音時長落差）
 - `src/merge_encoder.rs`：FFmpeg GPU 編碼器實際可用性探測（VideoToolbox / NVENC / AMF / QSV）、硬體解碼（`-hwaccel`）、安全上限與速度／相容調校參數
 - `src/gui/`：可選 `--features gui` 的極簡平面桌面介面（`eframe` / `egui`，無圓角、無陰影、隨視窗縮放），拆分為 `mod.rs`、`views_ops.rs`、`views_advanced.rs`（進階 SDK 設定、11 項調色滑桿與時間軸微調編輯器）、`dialog.rs`（原生資料夾／單檔／多檔瀏覽對話框）、`datetime_picker.rs`（日期與時間互動選取彈窗）、`monitor.rs`（即時 CPU / RAM / GPU 資源監控）、`updater.rs`（GitHub 正式版／預發佈版自動檢查與手動更新入口）與 `tooltips.rs`（全功能懸停說明）
 - `src/state.rs`：JSON 任務佇列與斷點續傳紀錄（含暫停待續傳標記 `mark_pending`）
@@ -165,7 +166,7 @@ cargo run -- clean-tmp
 - [x] **GitHub Actions 雙版本跨平台自動發佈**：每次發佈同步產出 4 個壓縮包（Windows / macOS 各別提供「純 CLI 版」與「GUI+CLI 版」）。
 - [x] **v0.4.0 進階整合總更新**：一次整合即時串流 MediaSDK／FFmpeg 日誌、除錯日誌（`--debug` / `--log_level` / `--log_file`）、畫質增強與配件補償（`-enable_colorplus` / `-enable_coolingshell` / `-camera_accessory_type`）、硬體加速手動切換（`-disable_cuda` / 軟編解碼 / `image_processing_accel`）、PNG 無損照片與影格序列匯出、11 項進階調色參數（含 GUI 滑桿與歸零）、HDR→SDR `zscale`/`tonemap` 偵測與自動回退，以及 GUI 時間軸排序／剔除／單張照片停留秒數微調。
 - [x] **自動化拼接＋時間軸合併與設定未存檔提醒**：新增「拼接完成後自動依序合成單一 360° MP4」選項（先跳轉時間軸合併自動排序確認、0%～70% 為多檔轉檔、70%～100% 為合併與 360° 標籤補寫）；時間軸支援 `.jpg` / `.jpeg` / `.png` 360° 照片；離開設定頁時若尚未儲存會彈窗提醒。
-- [x] **輸出完整性防護與 FFmpeg 智慧規則引擎**：強化斷點續傳驗證（僅在實際目標檔存在且非空時略過，避免切換 `.jpg`/`.png` 或刪檔後漏轉）、同名去重命名、照片 PNG 失敗自動降級 JPG 與批次成功／略過／失敗統計；新增 `src/ffmpeg_rules.rs` 因應缺檔自動對接替代檔／安全略過、音軌缺失補靜音與僅音軌統一（視訊無損）、純 10-bit 影片免降轉保留、解析度偶數化／上限防呆、統一 `timescale=90000`、多層 GPU→CPU 自動重試鏈、Concat 失敗救援與錯誤中文診斷。
+- [x] **輸出完整性防護與 FFmpeg 智慧規則引擎**：強化斷點續傳驗證（僅在實際目標檔存在且非空時略過，避免切換 `.jpg`/`.png` 或刪檔後漏轉）、同名去重命名、照片 PNG 失敗自動降級 JPG 與批次成功／略過／失敗統計；新增 `src/ffmpeg_rules.rs` 與 `src/media_verify.rs` 因應缺檔自動對接替代檔／安全略過、動態對齊來源影片 `time_base`（`video_track_timescale`）與 B-frame 規格、音軌缺失補靜音與僅音軌統一（視訊無損）、純 10-bit 影片免降轉保留、解析度偶數化／上限防呆、單檔與合併後封包時間軸健康度自動驗證（凍結幀／DTS 跳空自動重封裝或重編救援）、多層 GPU→CPU 自動重試鏈與錯誤中文診斷。
 - [x] **合併後 360° 標籤嚴格驗證／純 Rust 內建補寫 & YouTube 說明欄時間軸與 CC 字幕**：新增 `src/spatial_media.rs` 直接檢查並注入標準 `GSpherical` UUID box（無需 Python 也能自動打上 360° 標籤）；新增 `src/timeline.rs`、`src/subtitle.rs` 與 `src/exif_reader.rs` 支援合併時自動輸出與排序階段預先生成 YouTube 說明欄時間軸（自動標明拍攝相機、拍攝時間範圍與標註時區）與 YouTube CC 即時時間／相機詳情字幕（`.srt`）。
 - [x] **即時細項進度預覽（Insta360 SDK & FFmpeg 輸出解析）**：新增 `src/progress_parser.rs` 以 `\r`/`\n` 即時切分並解析 MediaSDK 百分比與 FFmpeg `-stats`（百分比、時間進度、FPS、倍速、大小、碼率），GUI 顯示總進度條＋當前檔案細項進度條與連續 ETA，且避免進度行洗版處理紀錄。
 

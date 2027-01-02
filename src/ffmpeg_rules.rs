@@ -19,7 +19,8 @@ use std::path::{Path, PathBuf};
 /// 統一輸出的時間軸音軌預設規格。
 pub const TARGET_AUDIO_SAMPLE_RATE: u32 = 48_000;
 pub const TARGET_AUDIO_CHANNELS: u32 = 2;
-pub const TARGET_VIDEO_TIMESCALE: &str = "90000";
+/// 當無法從來源影片探測到 `time_base`（或純照片時間軸）時的預設視訊 timescale。
+pub const DEFAULT_VIDEO_TIMESCALE: u32 = 90_000;
 
 /// 合併前單筆輸入檔的預檢結果。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,9 +40,13 @@ pub enum ResolvedItemPath {
 /// 單支影片片段的精準處理策略。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SegmentAction {
-    /// 視訊與音訊皆與目標規格相容，可直接無損串流複製。
+    /// 視訊、音訊與時間基準（`time_base`）皆與目標規格完全相容，可直接無損串流複製。
     StreamCopy,
-    /// 視訊完全相容，但音軌缺失或規格（編碼／取樣率／聲道）不一致：僅重編／補齊音軌，視訊 `-c:v copy`。
+    /// 視訊與音訊編碼皆相容，唯獨視訊 `time_base`（timescale）不一致：無損重封裝對齊（`-c copy`）。
+    RemuxOnly {
+        reason: String,
+    },
+    /// 視訊完全相容，但音軌缺失或規格（編碼／取樣率／聲道）不一致：僅重編／補齊音軌，視訊 `-c:v copy` 並對齊 timescale。
     AudioOnlyTranscode {
         inject_silence: bool,
         reason: String,
@@ -275,6 +280,17 @@ pub fn decide_video_segment_action(
         };
     }
 
+    if let Some(ts) = info.video_timescale {
+        if ts != spec.video_timescale {
+            return SegmentAction::RemuxOnly {
+                reason: format!(
+                    "時間基準 time_base 不同（1/{ts} → 1/{}）",
+                    spec.video_timescale
+                ),
+            };
+        }
+    }
+
     SegmentAction::StreamCopy
 }
 
@@ -304,11 +320,123 @@ pub fn ffmpeg_common_prefix() -> Vec<String> {
     ]
 }
 
+/// 組裝單支影片「無損重封裝對齊 timescale（`-c copy`）」參數。
+pub fn build_remux_timescale_args(
+    input: &Path,
+    output: &Path,
+    video_timescale: u32,
+    require_audio: bool,
+) -> Vec<String> {
+    let mut args = ffmpeg_common_prefix();
+    args.extend([
+        "-i".to_string(),
+        input.to_string_lossy().into_owned(),
+        "-map".to_string(),
+        "0:v:0".to_string(),
+    ]);
+    if require_audio {
+        args.extend(["-map".to_string(), "0:a:0?".to_string()]);
+    } else {
+        args.push("-an".to_string());
+    }
+    args.extend([
+        "-c".to_string(),
+        "copy".to_string(),
+        "-video_track_timescale".to_string(),
+        video_timescale.to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+/// 組裝單檔時間軸異常時之「無損重封裝重建時間戳（`+genpts`）」救援參數。
+pub fn build_remux_genpts_repair_args(
+    input: &Path,
+    output: &Path,
+    video_timescale: Option<u32>,
+) -> Vec<String> {
+    let mut args = ffmpeg_common_prefix();
+    args.extend([
+        "-fflags".to_string(),
+        "+genpts+igndts".to_string(),
+        "-i".to_string(),
+        input.to_string_lossy().into_owned(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-avoid_negative_ts".to_string(),
+        "make_zero".to_string(),
+    ]);
+    if let Some(ts) = video_timescale {
+        args.extend(["-video_track_timescale".to_string(), ts.to_string()]);
+    }
+    args.extend([
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        output.to_string_lossy().into_owned(),
+    ]);
+    args
+}
+
+/// 產生無損重封裝對齊 timescale 之重試計畫（優先無損重封裝，失敗則自動退回完整轉碼）。
+pub fn build_remux_only_attempts(
+    input: &Path,
+    output: &Path,
+    spec: &TargetVideoSpec,
+    encoder: EncoderKind,
+    hwaccel: Option<&str>,
+    use_tonemap_filter: bool,
+) -> Vec<FfmpegAttempt> {
+    let mut attempts = vec![FfmpegAttempt {
+        label: format!(
+            "無損重封裝對齊時間基準 (timescale={})",
+            spec.video_timescale
+        ),
+        args: build_remux_timescale_args(input, output, spec.video_timescale, spec.require_audio),
+    }];
+    attempts.extend(build_video_transcode_attempts(
+        input,
+        output,
+        spec,
+        encoder,
+        hwaccel,
+        use_tonemap_filter,
+        false,
+        false,
+    ));
+    attempts
+}
+
+/// 若目標時間軸來源影片無 B-frame 且編碼器支援，附加 `-bf 0` 確保銜接點 PTS/DTS 單調遞增。
+fn push_bframe_align_args(
+    args: &mut Vec<String>,
+    spec: &TargetVideoSpec,
+    encoder: EncoderKind,
+    safe_compat: bool,
+) {
+    if !spec.disable_b_frames || safe_compat {
+        return;
+    }
+    if matches!(
+        encoder,
+        EncoderKind::NvencHevc
+            | EncoderKind::NvencH264
+            | EncoderKind::QsvHevc
+            | EncoderKind::QsvH264
+            | EncoderKind::Libx264
+            | EncoderKind::Libx265
+    ) {
+        args.extend(["-bf".to_string(), "0".to_string()]);
+    }
+}
+
 /// 組裝單支影片「僅音訊統一（視訊無損 `-c:v copy`）」參數。
 pub fn build_audio_only_args(
     input: &Path,
     output: &Path,
     inject_silence: bool,
+    video_timescale: u32,
 ) -> Vec<String> {
     let mut args = ffmpeg_common_prefix();
     args.extend([
@@ -349,7 +477,7 @@ pub fn build_audio_only_args(
         "-ac".to_string(),
         TARGET_AUDIO_CHANNELS.to_string(),
         "-video_track_timescale".to_string(),
-        TARGET_VIDEO_TIMESCALE.to_string(),
+        video_timescale.to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
         output.to_string_lossy().into_owned(),
@@ -369,9 +497,10 @@ pub fn build_video_transcode_args(
     safe_compat: bool,
 ) -> Vec<String> {
     let target_pix = resolve_encoder_pix_fmt(&spec.pix_fmt, encoder);
+    let fps_expr = spec.effective_fps_expr();
     let mut vf = format!(
-        "scale={}:{}:force_original_aspect_ratio=decrease:flags=lanczos,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={:.3}",
-        spec.width, spec.height, spec.width, spec.height, spec.fps
+        "scale={}:{}:force_original_aspect_ratio=decrease:flags=lanczos,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps_expr}",
+        spec.width, spec.height, spec.width, spec.height
     );
     if spec.tonemap_to_sdr {
         if use_tonemap_filter {
@@ -430,6 +559,7 @@ pub fn build_video_transcode_args(
     } else {
         args.extend(encoder_tuning_args(encoder));
     }
+    push_bframe_align_args(&mut args, spec, encoder, safe_compat);
 
     if spec.tonemap_to_sdr {
         args.extend([
@@ -462,7 +592,7 @@ pub fn build_video_transcode_args(
 
     args.extend([
         "-video_track_timescale".to_string(),
-        TARGET_VIDEO_TIMESCALE.to_string(),
+        spec.video_timescale.to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
         output.to_string_lossy().into_owned(),
@@ -484,8 +614,11 @@ pub fn build_video_transcode_attempts(
     let mut attempts = Vec::new();
     if audio_only {
         attempts.push(FfmpegAttempt {
-            label: "視訊無損複製 + 音軌統一".to_string(),
-            args: build_audio_only_args(input, output, inject_silence),
+            label: format!(
+                "視訊無損複製 + 音軌統一 (timescale={})",
+                spec.video_timescale
+            ),
+            args: build_audio_only_args(input, output, inject_silence, spec.video_timescale),
         });
     }
 
@@ -569,7 +702,7 @@ pub fn build_video_transcode_attempts(
     attempts
 }
 
-/// 組裝 360° 照片轉靜態影片片段參數（統一 BT.709 / TV Range / `setsar=1` / `timescale=90000`）。
+/// 組裝 360° 照片轉靜態影片片段參數（統一 BT.709 / TV Range / `setsar=1` / 對齊目標 `timescale` 與無 B-frame）。
 pub fn build_photo_clip_args(
     photo_path: &Path,
     output: &Path,
@@ -580,16 +713,17 @@ pub fn build_photo_clip_args(
 ) -> Vec<String> {
     let dur = duration_secs.max(0.5);
     let target_pix = resolve_encoder_pix_fmt(&spec.pix_fmt, encoder);
+    let fps_expr = spec.effective_fps_expr();
     let vf = format!(
-        "scale={}:{}:force_original_aspect_ratio=decrease:flags=lanczos,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={:.3},format={target_pix}",
-        spec.width, spec.height, spec.width, spec.height, spec.fps
+        "scale={}:{}:force_original_aspect_ratio=decrease:flags=lanczos,pad={}:{}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps_expr},format={target_pix}",
+        spec.width, spec.height, spec.width, spec.height
     );
     let mut args = ffmpeg_common_prefix();
     args.extend([
         "-loop".to_string(),
         "1".to_string(),
         "-framerate".to_string(),
-        format!("{:.3}", spec.fps),
+        fps_expr,
         "-t".to_string(),
         format!("{dur:.2}"),
         "-i".to_string(),
@@ -626,6 +760,7 @@ pub fn build_photo_clip_args(
     } else {
         args.extend(encoder_tuning_args(encoder));
     }
+    push_bframe_align_args(&mut args, spec, encoder, safe_compat);
     args.extend([
         "-colorspace".to_string(),
         "bt709".to_string(),
@@ -651,7 +786,7 @@ pub fn build_photo_clip_args(
     }
     args.extend([
         "-video_track_timescale".to_string(),
-        TARGET_VIDEO_TIMESCALE.to_string(),
+        spec.video_timescale.to_string(),
         "-movflags".to_string(),
         "+faststart".to_string(),
         output.to_string_lossy().into_owned(),
@@ -687,7 +822,8 @@ pub fn build_photo_clip_attempts(
 }
 
 /// 產生 Concat 時間軸拼接的多層容錯重試計畫（極速無損 → `+genpts` 重建時間戳 → 轉碼救援）。
-pub fn build_concat_attempts(
+/// 產生 Concat 重編合併救援計畫（當無損拼接失敗或時間軸驗證不健康時自動觸發）。
+pub fn build_concat_reencode_attempts(
     concat_list: &Path,
     output: &Path,
     spec: &TargetVideoSpec,
@@ -695,51 +831,7 @@ pub fn build_concat_attempts(
 ) -> Vec<FfmpegAttempt> {
     let list_str = concat_list.to_string_lossy().into_owned();
     let out_str = output.to_string_lossy().into_owned();
-
-    let mut copy_args = ffmpeg_common_prefix();
-    copy_args.extend([
-        "-f".to_string(),
-        "concat".to_string(),
-        "-safe".to_string(),
-        "0".to_string(),
-        "-i".to_string(),
-        list_str.clone(),
-        "-c".to_string(),
-        "copy".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        out_str.clone(),
-    ]);
-
-    let mut genpts_args = ffmpeg_common_prefix();
-    genpts_args.extend([
-        "-fflags".to_string(),
-        "+genpts+igndts".to_string(),
-        "-f".to_string(),
-        "concat".to_string(),
-        "-safe".to_string(),
-        "0".to_string(),
-        "-i".to_string(),
-        list_str.clone(),
-        "-c".to_string(),
-        "copy".to_string(),
-        "-avoid_negative_ts".to_string(),
-        "make_zero".to_string(),
-        "-movflags".to_string(),
-        "+faststart".to_string(),
-        out_str.clone(),
-    ]);
-
-    let mut attempts = vec![
-        FfmpegAttempt {
-            label: "無損串流拼接 (-c copy)".to_string(),
-            args: copy_args,
-        },
-        FfmpegAttempt {
-            label: "重建時間戳無損拼接 (+genpts)".to_string(),
-            args: genpts_args,
-        },
-    ];
+    let fps_expr = spec.effective_fps_expr();
 
     let build_reencode_concat = |enc: EncoderKind| {
         let target_pix = resolve_encoder_pix_fmt(&spec.pix_fmt, enc);
@@ -753,6 +845,8 @@ pub fn build_concat_attempts(
             "0".to_string(),
             "-i".to_string(),
             list_str.clone(),
+            "-vf".to_string(),
+            format!("fps={fps_expr}"),
             "-c:v".to_string(),
             enc.ffmpeg_name().to_string(),
             "-pix_fmt".to_string(),
@@ -775,7 +869,7 @@ pub fn build_concat_attempts(
         }
         args.extend([
             "-video_track_timescale".to_string(),
-            TARGET_VIDEO_TIMESCALE.to_string(),
+            spec.video_timescale.to_string(),
             "-movflags".to_string(),
             "+faststart".to_string(),
             out_str.clone(),
@@ -783,6 +877,7 @@ pub fn build_concat_attempts(
         args
     };
 
+    let mut attempts = Vec::new();
     if encoder.is_gpu() {
         attempts.push(FfmpegAttempt {
             label: format!("無損拼接不相容，改以 GPU 重編合併 ({})", encoder.ffmpeg_name()),
@@ -794,7 +889,68 @@ pub fn build_concat_attempts(
         label: format!("最終保底：CPU 重編合併 ({})", cpu.ffmpeg_name()),
         args: build_reencode_concat(cpu),
     });
+    attempts
+}
 
+/// 產生 Concat 時間軸拼接的多層容錯重試計畫（極速無損 → `+genpts` 重建時間戳 → 轉碼救援）。
+pub fn build_concat_attempts(
+    concat_list: &Path,
+    output: &Path,
+    spec: &TargetVideoSpec,
+    encoder: EncoderKind,
+) -> Vec<FfmpegAttempt> {
+    let list_str = concat_list.to_string_lossy().into_owned();
+    let out_str = output.to_string_lossy().into_owned();
+
+    let mut copy_args = ffmpeg_common_prefix();
+    copy_args.extend([
+        "-f".to_string(),
+        "concat".to_string(),
+        "-safe".to_string(),
+        "0".to_string(),
+        "-i".to_string(),
+        list_str.clone(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-video_track_timescale".to_string(),
+        spec.video_timescale.to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        out_str.clone(),
+    ]);
+
+    let mut genpts_args = ffmpeg_common_prefix();
+    genpts_args.extend([
+        "-fflags".to_string(),
+        "+genpts+igndts".to_string(),
+        "-f".to_string(),
+        "concat".to_string(),
+        "-safe".to_string(),
+        "0".to_string(),
+        "-i".to_string(),
+        list_str.clone(),
+        "-c".to_string(),
+        "copy".to_string(),
+        "-avoid_negative_ts".to_string(),
+        "make_zero".to_string(),
+        "-video_track_timescale".to_string(),
+        spec.video_timescale.to_string(),
+        "-movflags".to_string(),
+        "+faststart".to_string(),
+        out_str.clone(),
+    ]);
+
+    let mut attempts = vec![
+        FfmpegAttempt {
+            label: format!("無損串流拼接 (-c copy, timescale={})", spec.video_timescale),
+            args: copy_args,
+        },
+        FfmpegAttempt {
+            label: "重建時間戳無損拼接 (+genpts)".to_string(),
+            args: genpts_args,
+        },
+    ];
+    attempts.extend(build_concat_reencode_attempts(concat_list, output, spec, encoder));
     attempts
 }
 
@@ -955,8 +1111,11 @@ mod tests {
             width: 5760,
             height: 2880,
             fps: 30.0,
+            fps_expr: "30000/1001".to_string(),
             codec_name: "hevc".to_string(),
             pix_fmt: "yuv420p".to_string(),
+            video_timescale: 30_000,
+            disable_b_frames: true,
             tonemap_to_sdr: false,
             require_audio: true,
         };
@@ -965,6 +1124,7 @@ mod tests {
             height: Some(2880),
             codec_name: Some("hevc".to_string()),
             fps: Some(30.0),
+            video_timescale: Some(30_000),
             pix_fmt: Some("yuv420p".to_string()),
             has_audio: false,
             ..Default::default()
@@ -1002,6 +1162,45 @@ mod tests {
             decide_video_segment_action(&perfect_video, &spec),
             SegmentAction::StreamCopy
         );
+
+        let mismatched_ts = SourceMediaInfo {
+            video_timescale: Some(90_000),
+            ..perfect_video
+        };
+        assert!(matches!(
+            decide_video_segment_action(&mismatched_ts, &spec),
+            SegmentAction::RemuxOnly { .. }
+        ));
+    }
+
+    #[test]
+    fn photo_clip_aligns_target_timescale_fps_expr_and_disables_bframes() {
+        let spec = TargetVideoSpec {
+            width: 5760,
+            height: 2880,
+            fps: 29.97,
+            fps_expr: "30000/1001".to_string(),
+            codec_name: "hevc".to_string(),
+            pix_fmt: "yuv420p".to_string(),
+            video_timescale: 30_000,
+            disable_b_frames: true,
+            tonemap_to_sdr: false,
+            require_audio: true,
+        };
+        let args = build_photo_clip_args(
+            Path::new("pic.png"),
+            Path::new("seg.mp4"),
+            5.0,
+            &spec,
+            EncoderKind::NvencHevc,
+            false,
+        );
+        let ts_pair = args.windows(2).find(|w| w[0] == "-video_track_timescale");
+        assert_eq!(ts_pair.map(|w| w[1].as_str()), Some("30000"));
+        let fps_pair = args.windows(2).find(|w| w[0] == "-framerate");
+        assert_eq!(fps_pair.map(|w| w[1].as_str()), Some("30000/1001"));
+        let bf_pair = args.windows(2).find(|w| w[0] == "-bf");
+        assert_eq!(bf_pair.map(|w| w[1].as_str()), Some("0"));
     }
 
     #[test]
@@ -1021,8 +1220,11 @@ mod tests {
             width: 5760,
             height: 2880,
             fps: 30.0,
+            fps_expr: "30/1".to_string(),
             codec_name: "hevc".to_string(),
             pix_fmt: "yuv420p10le".to_string(),
+            video_timescale: 30_000,
+            disable_b_frames: true,
             tonemap_to_sdr: false,
             require_audio: true,
         };

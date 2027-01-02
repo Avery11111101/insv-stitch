@@ -9,11 +9,13 @@
 
 use crate::config::{AppConfig, OutputFormat, StitchPreset};
 use crate::ffmpeg_rules::{
-    build_concat_attempts, build_photo_clip_args, build_photo_clip_attempts,
+    build_concat_attempts, build_concat_reencode_attempts, build_photo_clip_args,
+    build_photo_clip_attempts, build_remux_only_attempts, build_remux_timescale_args,
     build_video_transcode_args, build_video_transcode_attempts, classify_and_diagnose_ffmpeg_error,
     decide_video_segment_action, normalize_target_dimensions, resolve_merge_item_path,
-    FfmpegAttempt, ResolvedItemPath, SegmentAction,
+    FfmpegAttempt, ResolvedItemPath, SegmentAction, DEFAULT_VIDEO_TIMESCALE,
 };
+use crate::media_verify::verify_video_timeline_integrity;
 use crate::merge_encoder::{detect_tonemap_support, detect_video_encoder_with_probe};
 use crate::process_util::command_no_window;
 use crate::progress_parser::{
@@ -112,10 +114,28 @@ pub struct TargetVideoSpec {
     pub width: u32,
     pub height: u32,
     pub fps: f64,
+    /// 精確分數幀率字串（如 `"30000/1001"`），避免浮點四捨五入誤差。
+    pub fps_expr: String,
     pub codec_name: String,
     pub pix_fmt: String,
+    /// 統一視訊軌時間基準分母（如 `30000` 或 `90000`），避免 `concat -c copy` 混拼導致時間戳錯亂。
+    pub video_timescale: u32,
+    /// 來源影片無 B-frame 時，對照片與轉碼段統一關閉 B-frame 以確保銜接點 PTS/DTS 單調遞增。
+    pub disable_b_frames: bool,
     pub tonemap_to_sdr: bool,
     pub require_audio: bool,
+}
+
+impl TargetVideoSpec {
+    /// 回傳精確的 FFmpeg 幀率參數（優先分數字串，無則回退三位小數）。
+    pub fn effective_fps_expr(&self) -> String {
+        let trimmed = self.fps_expr.trim();
+        if !trimmed.is_empty() {
+            trimmed.to_string()
+        } else {
+            format!("{:.3}", self.fps)
+        }
+    }
 }
 
 /// 合併完成摘要。
@@ -270,9 +290,12 @@ pub fn determine_target_spec(items: &[TimelineItem], tonemap_to_sdr: bool) -> Ta
     let mut photo_max_w = 0u32;
     let mut photo_max_h = 0u32;
     let mut fps = 30.0f64;
+    let mut fps_expr = String::new();
     let mut got_fps = false;
+    let mut video_timescale: Option<u32> = None;
     let mut any_video = false;
     let mut all_videos_10bit = true;
+    let mut all_videos_no_bframes = true;
     let mut any_audio = false;
     let mut any_photo = false;
 
@@ -300,8 +323,19 @@ pub fn determine_target_spec(items: &[TimelineItem], tonemap_to_sdr: bool) -> Ta
             if !got_fps {
                 if let Some(f) = info.fps {
                     fps = f;
+                    if let Some(ref raw) = info.r_frame_rate_raw {
+                        fps_expr = raw.clone();
+                    }
                     got_fps = true;
                 }
+            }
+            if video_timescale.is_none() {
+                if let Some(ts) = info.video_timescale {
+                    video_timescale = Some(ts);
+                }
+            }
+            if info.has_b_frames != Some(0) {
+                all_videos_no_bframes = false;
             }
             if !info.is_10bit() {
                 all_videos_10bit = false;
@@ -311,6 +345,7 @@ pub fn determine_target_spec(items: &[TimelineItem], tonemap_to_sdr: bool) -> Ta
             }
         } else {
             all_videos_10bit = false;
+            all_videos_no_bframes = false;
         }
     }
 
@@ -341,12 +376,20 @@ pub fn determine_target_spec(items: &[TimelineItem], tonemap_to_sdr: bool) -> Ta
         "yuv420p".to_string()
     };
 
+    if fps_expr.is_empty() {
+        fps_expr = format!("{fps:.3}");
+    }
+    let resolved_timescale = video_timescale.unwrap_or(DEFAULT_VIDEO_TIMESCALE);
+
     TargetVideoSpec {
         width: max_w,
         height: max_h,
         fps,
+        fps_expr,
         codec_name,
         pix_fmt,
+        video_timescale: resolved_timescale,
+        disable_b_frames: any_video && all_videos_no_bframes,
         tonemap_to_sdr,
         require_audio: any_audio || any_photo,
     }
@@ -606,12 +649,13 @@ where
         false
     };
     log(&format!(
-        "🎯 目標規格：{}x{} @ {:.2}fps（{} / {} / 音軌：{}）｜編碼器：{}｜{}",
+        "🎯 目標規格：{}x{} @ {:.2}fps（{} / {} / timescale=1/{} / 音軌：{}）｜編碼器：{}｜{}",
         spec.width,
         spec.height,
         spec.fps,
         spec.codec_name,
         spec.pix_fmt,
+        spec.video_timescale,
         if spec.require_audio { "AAC 48kHz 立體聲" } else { "無音軌" },
         encoder.label(),
         selection.reason
@@ -631,6 +675,10 @@ where
             TimelineItemKind::Video => match item.media_info.as_ref() {
                 Some(info) => match decide_video_segment_action(info, &spec) {
                     SegmentAction::StreamCopy => "規格一致（免重編）".to_string(),
+                    SegmentAction::RemuxOnly { reason } => {
+                        planned_audio_only += 1;
+                        format!("無損重封裝對齊（{reason}）")
+                    }
                     SegmentAction::AudioOnlyTranscode { reason, .. } => {
                         planned_audio_only += 1;
                         format!("視訊無損＋統一音軌（{reason}）")
@@ -763,6 +811,13 @@ where
                         detail: prog.format_detail(Some(dur)),
                     });
                 })?;
+                ensure_segment_timescale_aligned(
+                    &config.ffprobe_path,
+                    &ffmpeg,
+                    &seg,
+                    &spec,
+                    &mut log,
+                )?;
                 segment_paths.push(seg);
                 transcoded_count += 1;
             }
@@ -778,6 +833,47 @@ where
                 match action {
                     SegmentAction::StreamCopy => {
                         segment_paths.push(item.path.clone());
+                    }
+                    SegmentAction::RemuxOnly { reason } => {
+                        let seg = job_dir.path().join(format!("seg_{idx:04}.mp4"));
+                        log(&format!(
+                            "🔧 [{}/{}] 無損重封裝對齊（{reason}）：{}",
+                            idx + 1,
+                            items.len(),
+                            item.path.display()
+                        ));
+                        let attempts = build_remux_only_attempts(
+                            &item.path,
+                            &seg,
+                            &spec,
+                            encoder,
+                            hwaccel,
+                            use_tonemap_filter,
+                        );
+                        let stage_label = format!("對齊時間基準 ({}/{})", idx + 1, items.len());
+                        run_ffmpeg_attempts(&ffmpeg, &attempts, &mut log, |prog| {
+                            let sub = prog.fraction(expected_dur);
+                            let overall =
+                                0.05 + 0.75 * ((idx as f32 + sub.unwrap_or(0.0)) / seg_count);
+                            on_progress(ProgressUpdate {
+                                stage: stage_label.clone(),
+                                current_item: name.clone(),
+                                completed: idx,
+                                total: total_steps,
+                                fraction: overall.clamp(0.0, 1.0),
+                                sub_fraction: sub,
+                                detail: prog.format_detail(expected_dur),
+                            });
+                        })?;
+                        ensure_segment_timescale_aligned(
+                            &config.ffprobe_path,
+                            &ffmpeg,
+                            &seg,
+                            &spec,
+                            &mut log,
+                        )?;
+                        segment_paths.push(seg);
+                        audio_only_count += 1;
                     }
                     SegmentAction::AudioOnlyTranscode {
                         inject_silence,
@@ -815,6 +911,13 @@ where
                                 detail: prog.format_detail(expected_dur),
                             });
                         })?;
+                        ensure_segment_timescale_aligned(
+                            &config.ffprobe_path,
+                            &ffmpeg,
+                            &seg,
+                            &spec,
+                            &mut log,
+                        )?;
                         segment_paths.push(seg);
                         audio_only_count += 1;
                     }
@@ -854,6 +957,13 @@ where
                                 detail: prog.format_detail(expected_dur),
                             });
                         })?;
+                        ensure_segment_timescale_aligned(
+                            &config.ffprobe_path,
+                            &ffmpeg,
+                            &seg,
+                            &spec,
+                            &mut log,
+                        )?;
                         segment_paths.push(seg);
                         transcoded_count += 1;
                     }
@@ -915,7 +1025,7 @@ where
     let concat_attempts = build_concat_attempts(&concat_list, &staged_merged, &spec, encoder);
     run_ffmpeg_attempts(&ffmpeg, &concat_attempts, &mut log, |prog| {
         let sub = prog.fraction(expected_total_dur);
-        let overall = 0.80 + 0.14 * sub.unwrap_or(0.0);
+        let overall = 0.80 + 0.12 * sub.unwrap_or(0.0);
         on_progress(ProgressUpdate {
             stage: "時間軸拼接中".to_string(),
             current_item: merged_name.clone(),
@@ -927,12 +1037,65 @@ where
         });
     })?;
 
+    // 合併後自動時間軸健康度驗證：掃描封包 DTS/PTS 與幀時長，若檢出異常凍結幀或時間戳跳空，
+    // 自動觸發重編合併救援並二次驗證，絕不靜默交出卡頓壞檔。
+    on_progress(ProgressUpdate {
+        stage: "驗證合併時間軸健康度".to_string(),
+        current_item: merged_name.clone(),
+        completed: items.len(),
+        total: total_steps,
+        fraction: 0.92,
+        sub_fraction: None,
+        detail: "ffprobe 掃描封包時間戳連續性與影音同步...".to_string(),
+    });
+    match verify_video_timeline_integrity(&config.ffprobe_path, &staged_merged, expected_total_dur) {
+        Ok(health) if health.is_healthy => {
+            log(&format!("✅ 時間軸健康度驗證通過：{}", health.summary()));
+        }
+        other => {
+            let reason = match other {
+                Ok(h) => h.summary(),
+                Err(e) => e,
+            };
+            log(&format!(
+                "⚠️ 合併檔時間軸驗證異常（{reason}），自動觸發重編合併救援以徹底重建時間戳..."
+            ));
+            let reencode_attempts =
+                build_concat_reencode_attempts(&concat_list, &staged_merged, &spec, encoder);
+            run_ffmpeg_attempts(&ffmpeg, &reencode_attempts, &mut log, |prog| {
+                let sub = prog.fraction(expected_total_dur);
+                let overall = 0.92 + 0.03 * sub.unwrap_or(0.0);
+                on_progress(ProgressUpdate {
+                    stage: "時間軸異常救援重編中".to_string(),
+                    current_item: merged_name.clone(),
+                    completed: items.len(),
+                    total: total_steps,
+                    fraction: overall.clamp(0.0, 1.0),
+                    sub_fraction: sub,
+                    detail: prog.format_detail(expected_total_dur),
+                });
+            })?;
+            let recheck = verify_video_timeline_integrity(
+                &config.ffprobe_path,
+                &staged_merged,
+                expected_total_dur,
+            )?;
+            if !recheck.is_healthy {
+                return Err(format!(
+                    "合併檔經重編救援後時間軸驗證仍異常，已中止輸出避免產生損壞影片：{}",
+                    recheck.summary()
+                ));
+            }
+            log(&format!("✅ 重編救援完成且時間軸二次驗證通過：{}", recheck.summary()));
+        }
+    }
+
     on_progress(ProgressUpdate {
         stage: "驗證與補寫 360° 球面標籤".to_string(),
         current_item: merged_name.clone(),
         completed: items.len() + 1,
         total: total_steps,
-        fraction: 0.94,
+        fraction: 0.95,
         sub_fraction: None,
         detail: "檢查 GSpherical 360° 標籤並寫入...".to_string(),
     });
@@ -1049,6 +1212,51 @@ where
         youtube_cc_srt,
         cc_file_path,
     }))
+}
+
+/// 驗證剛轉出的中間分段檔時長有效且 `video_timescale` 與目標一致；
+/// 若仍不一致，自動執行一次無損重封裝修正，避免混拼時引發時間戳錯亂。
+fn ensure_segment_timescale_aligned<FLog>(
+    ffprobe_bin: &str,
+    ffmpeg_bin: &Path,
+    seg_path: &Path,
+    spec: &TargetVideoSpec,
+    log: &mut FLog,
+) -> Result<(), String>
+where
+    FLog: FnMut(&str),
+{
+    let info = probe_source_media(ffprobe_bin, seg_path)?;
+    if info.duration_secs.unwrap_or(0.0) <= 0.05 {
+        return Err(format!(
+            "分段輸出時長異常（{:?}s），請檢查來源素材：{}",
+            info.duration_secs,
+            seg_path.display()
+        ));
+    }
+    if let Some(actual_ts) = info.video_timescale {
+        if actual_ts != spec.video_timescale {
+            log(&format!(
+                "⚠️ 分段 {} 實際 timescale 為 1/{actual_ts}（目標 1/{}），自動執行無損重封裝對齊...",
+                seg_path.file_name().unwrap_or_default().to_string_lossy(),
+                spec.video_timescale
+            ));
+            let fixed = seg_path.with_extension("aligned.mp4");
+            let remux_attempt = [FfmpegAttempt {
+                label: format!("分段重封裝對齊 timescale={}", spec.video_timescale),
+                args: build_remux_timescale_args(
+                    seg_path,
+                    &fixed,
+                    spec.video_timescale,
+                    spec.require_audio,
+                ),
+            }];
+            run_ffmpeg_attempts(ffmpeg_bin, &remux_attempt, log, |_| {})?;
+            fs::rename(&fixed, seg_path)
+                .map_err(|e| format!("無法覆寫對齊後的分段檔：{} ({e})", seg_path.display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// 依序嘗試 FFmpeg 多層容錯策略，遇可救援錯誤時自動降級，遇不可重試 I/O 錯誤則立即中止並提供中文診斷。
@@ -1301,8 +1509,11 @@ mod tests {
             width: 5760,
             height: 2880,
             fps: 30.0,
+            fps_expr: "30/1".to_string(),
             codec_name: "hevc".to_string(),
             pix_fmt: "yuv420p".to_string(),
+            video_timescale: 30_000,
+            disable_b_frames: true,
             tonemap_to_sdr: true,
             require_audio: true,
         };

@@ -3,6 +3,11 @@
 本專案的版本變更紀錄統一維護於此檔案，專案介紹、安裝方式與版本規劃請見 [README.md](README.md)。
 
 ## v0.4.0（開發中）
+- **修復照片＋影片混拼畫面凍結（`time_base` 錯位）與轉換／合併全流程時間軸自動驗證與救援（`src/media_verify.rs`、`src/ffmpeg_rules.rs`、`src/merge.rs`、`src/pipeline.rs`、`src/probe.rs`）**：
+  - 根因修正：`src/ffmpeg_rules.rs` 先前將照片插播與轉碼段寫死為 `-video_track_timescale 90000`（`1/90000`），而 Insta360 MediaSDK 輸出的 `VID_*.mp4` 為 `1/30000` 且走 `StreamCopy`，導致 `concat -c copy` 混拼時時間戳於每張照片插播處 ×3 倍暴衝（畫面凍結數十秒至近 20 分鐘並伴隨影音不同步）。
+  - 動態對齊規則：擴充 `src/probe.rs` 探測來源影片的 `time_base` 分母、`r_frame_rate` 原始分數與 `has_b_frames`；`TargetVideoSpec` 改為優先沿用來源影片之 `video_timescale`（如 `30000`）與精確分數幀率（如 `30000/1001`），來源無 B-frame 時同步對照片與轉碼段加上 `-bf 0`。
+  - 禁止異 `timescale` 裸進 `StreamCopy`：`SegmentAction` 新增 `RemuxOnly`，`time_base` 不符時自動執行 `-c copy -video_track_timescale <目標>` 無損重封裝對齊；每個產出的中間分段亦於寫入後即時自檢，不符時自動無損修正。
+  - 新增 `src/media_verify.rs`：於單檔拼接（`src/pipeline.rs`）與多檔合併（`src/merge.rs`）完成後，以串流 O(1) 記憶體掃描所有視訊封包的 PTS/DTS/Duration 與影音時長一致性；單檔異常自動嘗試 `+genpts` 無損重封裝修復（失敗則拒絕標記完成），合併檔異常自動觸發 GPU→CPU 重編合併救援並二次驗證，絕不靜默交出卡頓壞檔。
 - **YouTube CC 即時時間／相機資訊字幕（`src/subtitle.rs`）與說明欄標頭強化（`src/timeline.rs`、`src/exif_reader.rs`）**：
   - 確認 Insta360 檔名與 `creation_time` 皆代表「開始錄影時間」且無暫停錄影選項，新增 `src/subtitle.rs` 依各段開始拍攝時間逐秒推算當下真實時間，自動輸出可直接上傳 YouTube Studio 的標準 `.srt` CC 字幕（`<輸出檔名>_cc.srt`）。
   - 影片片段每秒跳動顯示當下時間與相機／解析度／幀率／HDR 資訊（若有快門／光圈／ISO 亦自動帶出）；照片插播片段於停留期間顯示 `[照片]` 拍攝時間與完整曝光參數（如 `Insta360 X5 | f/2.0 | 1/100s | ISO 118 | 1.7mm`）。

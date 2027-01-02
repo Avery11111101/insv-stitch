@@ -15,7 +15,12 @@ pub struct SourceMediaInfo {
     pub creation_time: Option<String>,
     pub codec_name: Option<String>,
     pub fps: Option<f64>,
+    pub r_frame_rate_raw: Option<String>,
     pub avg_fps: Option<f64>,
+    pub video_timescale: Option<u32>,
+    pub has_b_frames: Option<i32>,
+    pub video_duration_secs: Option<f64>,
+    pub audio_duration_secs: Option<f64>,
     pub pix_fmt: Option<String>,
     pub color_space: Option<String>,
     pub color_transfer: Option<String>,
@@ -120,6 +125,19 @@ pub fn parse_r_frame_rate(raw: &str) -> Option<f64> {
     trimmed.parse::<f64>().ok().filter(|v| *v > 0.0)
 }
 
+/// 解析 `ffprobe` 串流的 `time_base` 分母（例如 `"1/30000"` → `Some(30000)`）。
+pub fn parse_time_base_denominator(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    let (num_s, den_s) = trimmed.split_once('/')?;
+    let num = num_s.parse::<u32>().ok()?;
+    let den = den_s.parse::<u32>().ok()?;
+    if num == 1 && den > 0 {
+        Some(den)
+    } else {
+        None
+    }
+}
+
 /// 依原始素材寬高換算 2:1 等距柱狀（equirectangular）輸出尺寸。
 /// - 單鏡頭魚眼軌（例如 `.insv` 雙軌各 `2880x2880`）：`width * 2` x `height` = `5760x2880`。
 /// - 已是 2:1 全景（例如 `.insp` `11904x5952`）：維持原尺寸。
@@ -166,7 +184,12 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
     let mut height = None;
     let mut codec_name = None;
     let mut fps = None;
+    let mut r_frame_rate_raw = None;
     let mut avg_fps = None;
+    let mut video_timescale = None;
+    let mut has_b_frames = None;
+    let mut video_duration_secs = None;
+    let mut audio_duration_secs = None;
     let mut pix_fmt = None;
     let mut color_space = None;
     let mut color_transfer = None;
@@ -184,14 +207,28 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
                 width = st.get("width").and_then(|w| w.as_u64()).map(|n| n as u32);
                 height = st.get("height").and_then(|h| h.as_u64()).map(|n| n as u32);
                 codec_name = st.get("codec_name").and_then(|v| v.as_str()).map(String::from);
-                fps = st
+                r_frame_rate_raw = st
                     .get("r_frame_rate")
                     .and_then(|v| v.as_str())
-                    .and_then(parse_r_frame_rate);
+                    .filter(|s| parse_r_frame_rate(s).is_some())
+                    .map(String::from);
+                fps = r_frame_rate_raw.as_deref().and_then(parse_r_frame_rate);
                 avg_fps = st
                     .get("avg_frame_rate")
                     .and_then(|v| v.as_str())
                     .and_then(parse_r_frame_rate);
+                video_timescale = st
+                    .get("time_base")
+                    .and_then(|v| v.as_str())
+                    .and_then(parse_time_base_denominator);
+                has_b_frames = st
+                    .get("has_b_frames")
+                    .and_then(|v| v.as_i64())
+                    .map(|n| n as i32);
+                video_duration_secs = st
+                    .get("duration")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<f64>().ok());
                 pix_fmt = st.get("pix_fmt").and_then(|v| v.as_str()).map(String::from);
                 color_space = st.get("color_space").and_then(|v| v.as_str()).map(String::from);
                 color_transfer = st.get("color_transfer").and_then(|v| v.as_str()).map(String::from);
@@ -212,6 +249,10 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
                     .get("channels")
                     .and_then(|v| v.as_u64())
                     .map(|n| n as u32);
+                audio_duration_secs = st
+                    .get("duration")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<f64>().ok());
             }
         }
     }
@@ -283,7 +324,12 @@ pub fn probe_source_media(ffprobe_bin: &str, source: &Path) -> Result<SourceMedi
         creation_time,
         codec_name,
         fps,
+        r_frame_rate_raw,
         avg_fps,
+        video_timescale,
+        has_b_frames,
+        video_duration_secs,
+        audio_duration_secs,
         pix_fmt,
         color_space,
         color_transfer,
@@ -550,5 +596,14 @@ mod tests {
             hlg.color_summary().as_deref(),
             Some("10-bit HDR (bt2020nc / arib-std-b67)")
         );
+    }
+
+    #[test]
+    fn parses_time_base_denominator_properly() {
+        assert_eq!(parse_time_base_denominator("1/30000"), Some(30_000));
+        assert_eq!(parse_time_base_denominator("1/90000"), Some(90_000));
+        assert_eq!(parse_time_base_denominator("0/1"), None);
+        assert_eq!(parse_time_base_denominator("2/30000"), None);
+        assert_eq!(parse_time_base_denominator("invalid"), None);
     }
 }
